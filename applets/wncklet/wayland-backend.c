@@ -213,22 +213,13 @@ adjust_buttons (GtkContainer *tasklist_list, int button_space, int buttons, Topl
 		button = GTK_WIDGET (children->data);
 		box = gtk_bin_get_child (GTK_BIN (button));
 
-		/* keep buttons that are hidden as group members hidden,
-		 * even when there is enough space to show them at full width */
-		{
-			ToplevelTask *child_task =
-				g_object_get_data (G_OBJECT (button), toplevel_task_key);
-			if (child_task && child_task->group)
-			{
-				children = children->next;
-				continue;
-			}
-		}
+		/* buttons hidden by the grouping code (collapsed members, or the
+		 * group button of an application that isn't grouped) stay hidden,
+		 * and group buttons are only resized, never shown here */
+		gboolean group_button = g_object_get_data (G_OBJECT (button), group_task_key) != NULL;
+		ToplevelTask *child_task = g_object_get_data (G_OBJECT (button), toplevel_task_key);
 
-		/* group buttons are shown/hidden solely by the grouping code,
-		 * never by adjust_buttons (otherwise a hidden group button for a
-		 * single-window application would be force-shown again) */
-		if (g_object_get_data (G_OBJECT (button), group_task_key) != NULL)
+		if (!gtk_widget_get_visible (button) && (group_button || (child_task && child_task->group)))
 		{
 			children = children->next;
 			continue;
@@ -237,7 +228,8 @@ adjust_buttons (GtkContainer *tasklist_list, int button_space, int buttons, Topl
 		if ((buttons < 2) || (buttons * full_button_width < tasklist_width * 0.75))
 		{
 			gtk_widget_set_size_request (button, full_button_width, -1);
-			gtk_widget_show_all (button);
+			if (!group_button)
+				gtk_widget_show_all (button);
 			return;
 		}
 		else
@@ -437,11 +429,10 @@ tasklist_should_group (TasklistManager *tasklist, guint n_windows)
 }
 
 static gboolean
-tasklist_buttons_crowded (TasklistManager *tasklist, gint available_width)
+tasklist_buttons_crowded (TasklistManager *tasklist, gboolean vertical, gint available)
 {
-	GtkRequisition req;
 	GList *l;
-	gint needed = 0;
+	gint natural, needed = 0;
 
 	for (l = tasklist->tasks; l != NULL; l = l->next)
 	{
@@ -452,17 +443,23 @@ tasklist_buttons_crowded (TasklistManager *tasklist, gint available_width)
 
 		if (gtk_widget_get_visible (task->button))
 		{
-			gtk_widget_get_preferred_width (task->button, NULL, &req.width);
-			task->natural_width = req.width;
+			if (vertical)
+				gtk_widget_get_preferred_height (task->button, NULL, &natural);
+			else
+				gtk_widget_get_preferred_width (task->button, NULL, &natural);
+			task->natural_width = natural;
 		}
 
 		if (task->natural_width <= 0)
 			task->natural_width = icon_size + 32;
 
-		needed += task->natural_width;
+		if (!vertical && full_button_width > 0)
+			needed += MIN (task->natural_width, full_button_width);
+		else
+			needed += task->natural_width;
 	}
 
-	return needed > available_width;
+	return needed > available;
 }
 
 static gboolean
@@ -484,7 +481,9 @@ tasklist_apply_auto_grouping (gpointer data)
 static void
 tasklist_list_size_allocate (GtkWidget *widget, GdkRectangle *allocation, TasklistManager *tasklist)
 {
-	gboolean crowded;
+	GtkWidget *parent_box;
+	gboolean crowded, vertical;
+	gint available;
 
 	if (tasklist->grouping != WAYLAND_TASKLIST_AUTO_GROUP)
 	{
@@ -497,7 +496,17 @@ tasklist_list_size_allocate (GtkWidget *widget, GdkRectangle *allocation, Taskli
 	if (tasklist->rebuilding)
 		return;
 
-	crowded = tasklist_buttons_crowded (tasklist, allocation->width);
+	/* the list grows with its buttons, so measure against the space the
+	 * panel gives the window list, with the margin adjust_buttons keeps */
+	vertical = gtk_orientable_get_orientation (GTK_ORIENTABLE (tasklist->outer_box)) == GTK_ORIENTATION_VERTICAL;
+	parent_box = gtk_widget_get_ancestor (tasklist->outer_box, GTK_TYPE_BOX);
+	if (parent_box)
+		available = vertical ? gtk_widget_get_allocated_height (parent_box)
+				     : gtk_widget_get_allocated_width (parent_box);
+	else
+		available = vertical ? allocation->height : allocation->width;
+
+	crowded = tasklist_buttons_crowded (tasklist, vertical, available * 0.75);
 	tasklist->auto_grouping = crowded;
 
 	if (crowded != tasklist->auto_grouping_applied && tasklist->auto_grouping_idle == 0)
@@ -2046,7 +2055,11 @@ tasklist_rebuild (TasklistManager *tasklist)
 	if (gtk_orientable_get_orientation (GTK_ORIENTABLE (tasklist->outer_box)) != GTK_ORIENTATION_VERTICAL)
 	{
 		GList *children = gtk_container_get_children (GTK_CONTAINER (tasklist->list));
-		guint visible = g_list_length (children);
+		guint visible = 0;
+
+		for (GList *c = children; c != NULL; c = c->next)
+			if (gtk_widget_get_visible (c->data))
+				visible++;
 		g_list_free (children);
 
 		if (visible > 0)
