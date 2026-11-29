@@ -23,7 +23,8 @@ WNCKLET_SOURCES = \
 	showdesktop.h \
 	workspace-switcher.c \
 	workspace-switcher.h \
-	$(BUILT_SOURCES)
+	wncklet-resources.c \
+	wncklet-resources.h
 
 
 
@@ -53,10 +54,20 @@ AM_CPPFLAGS += \
 	$(XFW_CFLAGS)
 endif
 
+WAYLAND_PREVIEW_BUILT =
+
 if ENABLE_WAYLAND_PREVIEWS
 WNCKLET_SOURCES += \
 	wayland-preview.c \
 	wayland-preview.h
+
+WAYLAND_PREVIEW_BUILT += \
+	ext-foreign-toplevel-list-v1-protocol.c \
+	ext-foreign-toplevel-list-v1-client-protocol.h \
+	ext-image-capture-source-v1-protocol.c \
+	ext-image-capture-source-v1-client-protocol.h \
+	ext-image-copy-capture-v1-protocol.c \
+	ext-image-copy-capture-v1-client-protocol.h
 
 WNCKLET_LDADD += \
 	$(WAYLAND_LIBS)
@@ -72,6 +83,7 @@ APPLET_LOCATION   = $(pkglibdir)/libwnck-applet.so
 wnck_appletlibdir = $(pkglibdir)
 wnck_appletlib_LTLIBRARIES = libwnck-applet.la
 libwnck_applet_la_SOURCES = $(WNCKLET_SOURCES)
+nodist_libwnck_applet_la_SOURCES = $(WAYLAND_PREVIEW_BUILT)
 libwnck_applet_la_LIBADD = $(WNCKLET_LDADD)
 libwnck_applet_la_LDFLAGS = -module -avoid-version
 libwnck_applet_la_CFLAGS = $(AM_CFLAGS)
@@ -81,6 +93,7 @@ APPLET_LOCATION   = $(libexecdir)/wnck-applet
 
 libexec_PROGRAMS = wnck-applet
 wnck_applet_SOURCES = $(WNCKLET_SOURCES)
+nodist_wnck_applet_SOURCES = $(WAYLAND_PREVIEW_BUILT)
 wnck_applet_LDADD = $(WNCKLET_LDADD)
 wnck_applet_CFLAGS = $(AM_CFLAGS)
 endif
@@ -132,13 +145,7 @@ BUILT_SOURCES = 		\
 	wncklet-resources.h
 
 if ENABLE_WAYLAND_PREVIEWS
-BUILT_SOURCES += \
-	ext-foreign-toplevel-list-v1-protocol.c \
-	ext-foreign-toplevel-list-v1-client-protocol.h \
-	ext-image-capture-source-v1-protocol.c \
-	ext-image-capture-source-v1-client-protocol.h \
-	ext-image-copy-capture-v1-protocol.c \
-	ext-image-copy-capture-v1-client-protocol.h
+BUILT_SOURCES += $(WAYLAND_PREVIEW_BUILT)
 
 ext-foreign-toplevel-list-v1-protocol.c: $(WAYLAND_PROTOCOLS_DATADIR)/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml
 	$(AM_V_GEN)$(WAYLAND_SCANNER) private-code $< $@
