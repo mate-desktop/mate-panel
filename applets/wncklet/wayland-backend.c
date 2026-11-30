@@ -667,10 +667,15 @@ group_task_menu_show (GroupTask *group, GdkEventButton *event, gboolean right_cl
 		box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
 		icon = gtk_image_new ();
 		gicon = window_gicon (task->window);
+		gint width;
+
 		if (gicon != NULL)
 			gtk_image_set_from_gicon (GTK_IMAGE (icon), gicon, GTK_ICON_SIZE_MENU);
 		else
 			gtk_image_set_from_icon_name (GTK_IMAGE (icon), "unknown", GTK_ICON_SIZE_MENU);
+
+		gtk_icon_size_lookup (GTK_ICON_SIZE_MENU, &width, NULL);
+		gtk_image_set_pixel_size (GTK_IMAGE (icon), width);
 
 		label = gtk_label_new (xfw_window_get_name (task->window));
 		gtk_label_set_xalign (GTK_LABEL (label), 0.0);
