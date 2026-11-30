@@ -1495,12 +1495,13 @@ tasklist_button_drag_begin (GtkWidget *widget,
 			    ToplevelTask *task)
 {
 	GdkPixbuf *icon;
-	gint scale;
+	gint scale, panel_icon_size;
 
 	if (task->window)
 	{
 		scale = gtk_widget_get_scale_factor (widget);
-		icon = xfw_window_get_icon (task->window, icon_size, scale);
+		gtk_icon_size_lookup (GTK_ICON_SIZE_MENU, &panel_icon_size, NULL);
+		icon = xfw_window_get_icon (task->window, panel_icon_size, scale);
 		if (icon != NULL)
 			gtk_drag_set_icon_pixbuf (context, icon, 0, 0);
 	}
