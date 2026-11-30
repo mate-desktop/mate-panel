@@ -30,6 +30,7 @@ struct _SnItemPrivate
   GtkOrientation  orientation;
 
   GtkMenu        *menu;
+  GtkIconTheme   *icon_theme;
 };
 
 enum
@@ -40,6 +41,7 @@ enum
   PROP_OBJECT_PATH,
 
   PROP_ORIENTATION,
+  PROP_ICON_THEME,
 
   LAST_PROP
 };
@@ -72,6 +74,7 @@ sn_item_dispose (GObject *object)
   priv = SN_ITEM (item)->priv;
 
   g_clear_object (&priv->menu);
+  g_clear_object (&priv->icon_theme);
 
   G_OBJECT_CLASS (sn_item_parent_class)->dispose (object);
 }
@@ -147,6 +150,12 @@ sn_item_set_property (GObject      *object,
 
       case PROP_ORIENTATION:
         priv->orientation = g_value_get_enum (value);
+        break;
+
+      case PROP_ICON_THEME:
+        g_set_object (&priv->icon_theme, g_value_get_object (value));
+        if (priv->menu != NULL)
+          g_object_set (priv->menu, "icon-theme", priv->icon_theme, NULL);
         break;
 
       default:
@@ -358,6 +367,7 @@ sn_item_ready (SnItem *item)
   priv = SN_ITEM (item)->priv;
   priv->menu = sn_dbus_menu_new (priv->bus_name, menu);
   g_object_ref_sink (priv->menu);
+  g_object_set (priv->menu, "icon-theme", priv->icon_theme, NULL);
   gtk_button_set_always_show_image (GTK_BUTTON (item),TRUE);
 }
 
@@ -406,6 +416,10 @@ install_properties (GObjectClass *object_class)
     g_param_spec_string ("object-path", "object-path", "object-path", NULL,
                          G_PARAM_CONSTRUCT_ONLY | G_PARAM_READWRITE |
                          G_PARAM_STATIC_STRINGS));
+
+  g_object_class_install_property (object_class, PROP_ICON_THEME,
+    g_param_spec_object ("icon-theme", "icon-theme", "icon-theme", GTK_TYPE_ICON_THEME,
+                         G_PARAM_WRITABLE | G_PARAM_STATIC_STRINGS));
 
   g_object_class_override_property (object_class, PROP_ORIENTATION,
                                     "orientation");
