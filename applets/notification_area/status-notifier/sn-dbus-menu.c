@@ -21,11 +21,14 @@
 #include "sn-dbus-menu-gen.h"
 #include "sn-dbus-menu-item.h"
 
+#include <libmate-desktop/mate-image-menu-item.h>
+
 struct _SnDBusMenu
 {
   GtkMenu        parent;
 
   GHashTable    *items;
+  GtkIconTheme  *icon_theme;
 
   GCancellable  *cancellable;
 
@@ -42,6 +45,7 @@ enum
 
   PROP_BUS_NAME,
   PROP_OBJECT_PATH,
+  PROP_ICON_THEME,
 
   LAST_PROP
 };
@@ -82,6 +86,94 @@ activate_cb (GtkWidget  *widget,
                                     gtk_get_current_event_time (), NULL, NULL);
 }
 
+static void
+update_named_icon (SnDBusMenu     *menu,
+                   SnDBusMenuItem *item)
+{
+  GtkWidget *image;
+  GtkImageType storage;
+
+  if (item->icon_name == NULL || !MATE_IS_IMAGE_MENU_ITEM (item->item))
+    return;
+
+  image = mate_image_menu_item_get_image (MATE_IMAGE_MENU_ITEM (item->item));
+  if (!GTK_IS_IMAGE (image))
+    return;
+  storage = gtk_image_get_storage_type (GTK_IMAGE (image));
+  if (storage != GTK_IMAGE_ICON_NAME && storage != GTK_IMAGE_GICON)
+    return;
+
+  gtk_image_set_from_icon_name (GTK_IMAGE (image), item->icon_name, GTK_ICON_SIZE_MENU);
+
+  if (menu->icon_theme != NULL)
+    {
+      GtkIconInfo *info;
+      gint width, height, scale;
+
+      gtk_icon_size_lookup (GTK_ICON_SIZE_MENU, &width, &height);
+      scale = gtk_widget_get_scale_factor (item->item);
+      info = gtk_icon_theme_lookup_icon_for_scale (menu->icon_theme, item->icon_name,
+                                                   MIN (width, height), scale, 0);
+      if (info != NULL)
+        {
+          GtkIconTheme *desktop_theme;
+          GtkIconInfo *desktop_info;
+          const gchar *filename;
+
+          desktop_theme = gtk_icon_theme_get_for_screen (gtk_widget_get_screen (item->item));
+          desktop_info = gtk_icon_theme_lookup_icon_for_scale (desktop_theme, item->icon_name,
+                                                               MIN (width, height), scale, 0);
+          filename = gtk_icon_info_get_filename (info);
+
+          /* Keep desktop icons named so GTK can apply the menu's icon style. */
+          if (filename != NULL &&
+              (desktop_info == NULL ||
+               g_strcmp0 (filename, gtk_icon_info_get_filename (desktop_info)) != 0) &&
+              g_file_test (filename, G_FILE_TEST_IS_REGULAR))
+            {
+              GFile *file = g_file_new_for_path (filename);
+              GIcon *icon = g_file_icon_new (file);
+
+              /* GtkImage handles scaling and symbolic icon colors. */
+              gtk_image_set_from_gicon (GTK_IMAGE (image), icon, GTK_ICON_SIZE_MENU);
+              g_object_unref (icon);
+              g_object_unref (file);
+            }
+
+          g_clear_object (&desktop_info);
+          g_object_unref (info);
+        }
+    }
+}
+
+static void
+icon_theme_changed_cb (GtkIconTheme *icon_theme,
+                       SnDBusMenu   *menu)
+{
+  GHashTableIter iter;
+  gpointer item;
+
+  g_hash_table_iter_init (&iter, menu->items);
+  while (g_hash_table_iter_next (&iter, NULL, &item))
+    update_named_icon (menu, item);
+}
+
+static void
+scale_changed_cb (GtkWidget  *widget,
+                  GParamSpec *pspec,
+                  SnDBusMenu *menu)
+{
+  guint id = GPOINTER_TO_UINT (g_object_get_data (G_OBJECT (widget), "item-id"));
+  SnDBusMenuItem *item;
+
+  if (menu->items == NULL)
+    return;
+  item = g_hash_table_lookup (menu->items, GUINT_TO_POINTER (id));
+
+  if (item != NULL)
+    update_named_icon (menu, item);
+}
+
 static GtkMenu *
 layout_update_item (SnDBusMenu *menu,
                     GtkMenu    *gtk_menu,
@@ -106,11 +198,14 @@ layout_update_item (SnDBusMenu *menu,
                                             G_CALLBACK (activate_cb), menu);
 
       g_hash_table_replace (menu->items, GUINT_TO_POINTER (id), item);
+      g_signal_connect_object (item->item, "notify::scale-factor",
+                               G_CALLBACK (scale_changed_cb), menu, 0);
     }
   else
     {
       sn_dbus_menu_item_update_props (item, props);
     }
+  update_named_icon (menu, item);
   return item->submenu;
 }
 
@@ -226,7 +321,10 @@ items_properties_updated_cb (SnDBusMenuGen *proxy,
       item = g_hash_table_lookup (menu->items, GUINT_TO_POINTER (id));
 
       if (item != NULL)
-        sn_dbus_menu_item_update_props (item, props);
+        {
+          sn_dbus_menu_item_update_props (item, props);
+          update_named_icon (menu, item);
+        }
 
       g_variant_unref (props);
     }
@@ -237,7 +335,10 @@ items_properties_updated_cb (SnDBusMenuGen *proxy,
       item = g_hash_table_lookup (menu->items, GUINT_TO_POINTER (id));
 
       if (item != NULL)
-        sn_dbus_menu_item_remove_props (item, props);
+        {
+          sn_dbus_menu_item_remove_props (item, props);
+          update_named_icon (menu, item);
+        }
 
       g_variant_unref (props);
     }
@@ -403,6 +504,9 @@ sn_dbus_menu_dispose (GObject *object)
       menu->name_id = 0;
     }
 
+  if (menu->icon_theme != NULL)
+    g_signal_handlers_disconnect_by_func (menu->icon_theme, icon_theme_changed_cb, menu);
+  g_clear_object (&menu->icon_theme);
   g_clear_pointer (&menu->items, g_hash_table_destroy);
 
   g_cancellable_cancel (menu->cancellable);
@@ -445,6 +549,16 @@ sn_dbus_menu_set_property (GObject      *object,
         menu->object_path = g_value_dup_string (value);
         break;
 
+      case PROP_ICON_THEME:
+        if (menu->icon_theme != NULL)
+          g_signal_handlers_disconnect_by_func (menu->icon_theme, icon_theme_changed_cb, menu);
+        g_set_object (&menu->icon_theme, g_value_get_object (value));
+        if (menu->icon_theme != NULL)
+          g_signal_connect_object (menu->icon_theme, "changed",
+                                   G_CALLBACK (icon_theme_changed_cb), menu, 0);
+        icon_theme_changed_cb (menu->icon_theme, menu);
+        break;
+
       default:
         G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
         break;
@@ -463,6 +577,10 @@ install_properties (GObjectClass *object_class)
     g_param_spec_string ("object-path", "object-path", "object-path", NULL,
                          G_PARAM_CONSTRUCT_ONLY | G_PARAM_WRITABLE |
                          G_PARAM_STATIC_STRINGS);
+
+  properties[PROP_ICON_THEME] =
+    g_param_spec_object ("icon-theme", "icon-theme", "icon-theme", GTK_TYPE_ICON_THEME,
+                         G_PARAM_WRITABLE | G_PARAM_STATIC_STRINGS);
 
   g_object_class_install_properties (object_class, LAST_PROP, properties);
 }

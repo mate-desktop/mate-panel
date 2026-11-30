@@ -206,7 +206,10 @@ set_icon_theme_path (SnItemV0    *v0,
   g_clear_object (&v0->icon_theme);
 
   if (path == NULL || path[0] == '\0')
-    return;
+    {
+      g_object_set (v0, "icon-theme", NULL, NULL);
+      return;
+    }
 
   /* Different items can export the same icon name in different directories. */
   screen = gtk_widget_get_screen (GTK_WIDGET (v0));
@@ -218,6 +221,7 @@ set_icon_theme_path (SnItemV0    *v0,
                                   n_paths);
   g_strfreev (search_path);
   gtk_icon_theme_append_search_path (v0->icon_theme, path);
+  g_object_set (v0, "icon-theme", v0->icon_theme, NULL);
 }
 
 static cairo_surface_t *
