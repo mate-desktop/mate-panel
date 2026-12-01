@@ -863,8 +863,9 @@ na_overflow_init (NaOverflow *self)
                                      " transition: none;"
                                      " box-shadow: none; }",
                                      -1, NULL);
-    /* Just below GTK_STYLE_PROVIDER_PRIORITY_USER: the theme's hover animation
-     * has to lose (APPLICATION is 600), but a rule the user wrote in
+    /* Just below GTK_STYLE_PROVIDER_PRIORITY_USER (800): the theme's hover
+     * animation has to lose (themes sit at PRIORITY_THEME, 200, and the
+     * application layer at 600), but a rule the user wrote in
      * ~/.config/gtk-3.0/gtk.css must still win over ours - at USER priority
      * whichever provider was added last takes the tie, and that would be us. */
     gtk_style_context_add_provider_for_screen (
