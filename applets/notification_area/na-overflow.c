@@ -745,6 +745,14 @@ na_overflow_dispose (GObject *object)
   na_overflow_cancel_grab_poll (NA_OVERFLOW (object));
   na_overflow_disarm_click_watch (NA_OVERFLOW (object));
 
+  /* The pointer poll is armed with a bare self while the drawer is open, and
+   * popdown - the only other place that clears it - is not part of this path. */
+  if (self->hover_poll != 0)
+    {
+      g_source_remove (self->hover_poll);
+      self->hover_poll = 0;
+    }
+
   if (self->hover_clear_id != 0)
     {
       g_source_remove (self->hover_clear_id);
