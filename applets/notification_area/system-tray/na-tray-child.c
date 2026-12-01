@@ -403,6 +403,7 @@ load_icon_by_name (GtkIconTheme *theme,
 {
   GdkPixbuf *pixbuf;
   gchar     *path;
+  gint       i;
 
   if (name == NULL || name[0] == '\0')
     return NULL;
@@ -415,48 +416,60 @@ load_icon_by_name (GtkIconTheme *theme,
   if (pixbuf != NULL)
     return pixbuf;
 
-  /* A few applets of our own install artwork straight under /usr/share/icons,
-   * either as a file or as a one-icon theme directory. */
-  path = g_strdup_printf ("/usr/share/icons/%s.svg", name);
-  if (g_file_test (path, G_FILE_TEST_EXISTS))
-    pixbuf = gdk_pixbuf_new_from_file_at_scale (path, size, size, TRUE, NULL);
-  g_free (path);
+  /* A few applets of our own install artwork straight into an icons directory,
+   * either as a file or as a one-icon theme directory.  Look under every data
+   * directory, not just /usr/share: XDG_DATA_DIRS is where a prefix puts them. */
+  {
+    const gchar * const *dirs = g_get_system_data_dirs ();
 
-  if (pixbuf == NULL)
-    {
-      path = g_strdup_printf ("/usr/share/icons/%s.png", name);
-      if (g_file_test (path, G_FILE_TEST_EXISTS))
-        pixbuf = gdk_pixbuf_new_from_file_at_scale (path, size, size, TRUE, NULL);
-      g_free (path);
-    }
+    for (i = 0; pixbuf == NULL && dirs[i] != NULL; i++)
+      {
+        gchar *dir = g_build_filename (dirs[i], "icons", NULL);
 
-  if (pixbuf == NULL)
-    {
-      GDir        *dir;
-      const gchar *entry;
+        path = g_strdup_printf ("%s" G_DIR_SEPARATOR_S "%s.svg", dir, name);
+        if (g_file_test (path, G_FILE_TEST_EXISTS))
+          pixbuf = gdk_pixbuf_new_from_file_at_scale (path, size, size, TRUE, NULL);
+        g_free (path);
 
-      path = g_strdup_printf ("/usr/share/icons/%s", name);
-      dir = g_dir_open (path, 0, NULL);
-      if (dir != NULL)
-        {
-          while ((entry = g_dir_read_name (dir)) != NULL)
-            {
-              if (g_str_has_suffix (entry, ".svg") ||
-                  g_str_has_suffix (entry, ".png"))
-                {
-                  gchar *file = g_build_filename (path, entry, NULL);
+        if (pixbuf == NULL)
+          {
+            path = g_strdup_printf ("%s" G_DIR_SEPARATOR_S "%s.png", dir, name);
+            if (g_file_test (path, G_FILE_TEST_EXISTS))
+              pixbuf = gdk_pixbuf_new_from_file_at_scale (path, size, size, TRUE, NULL);
+            g_free (path);
+          }
 
-                  pixbuf = gdk_pixbuf_new_from_file_at_scale (file, size, size,
-                                                              TRUE, NULL);
-                  g_free (file);
-                  if (pixbuf != NULL)
-                    break;
-                }
-            }
-          g_dir_close (dir);
-        }
-      g_free (path);
-    }
+        if (pixbuf == NULL)
+          {
+            GDir        *d;
+            const gchar *entry;
+
+            path = g_build_filename (dir, name, NULL);
+            d = g_dir_open (path, 0, NULL);
+            if (d != NULL)
+              {
+                while ((entry = g_dir_read_name (d)) != NULL)
+                  {
+                    if (g_str_has_suffix (entry, ".svg") ||
+                        g_str_has_suffix (entry, ".png"))
+                      {
+                        gchar *file = g_build_filename (path, entry, NULL);
+
+                        pixbuf = gdk_pixbuf_new_from_file_at_scale (file, size,
+                                                                    size, TRUE, NULL);
+                        g_free (file);
+                        if (pixbuf != NULL)
+                          break;
+                      }
+                  }
+                g_dir_close (d);
+              }
+            g_free (path);
+          }
+
+        g_free (dir);
+      }
+  }
 
   return pixbuf;
 }
@@ -469,16 +482,27 @@ icon_from_desktop (const gchar *cls,
   GKeyFile    *key_file;
   GdkPixbuf   *pixbuf = NULL;
   GtkIconTheme *theme;
+  const gchar * const *dirs;
+  gint         i;
 
   lower = g_ascii_strdown (cls, -1);
-  path = g_strdup_printf ("/usr/share/applications/%s.desktop", lower);
+
+  /* XDG_DATA_DIRS, not /usr/share: the .desktop file of a client installed
+   * into a prefix lives under that prefix. */
+  dirs = g_get_system_data_dirs ();
+  for (i = 0; dirs[i] != NULL; i++)
+    {
+      path = g_strdup_printf ("%s" G_DIR_SEPARATOR_S "applications"
+                              G_DIR_SEPARATOR_S "%s.desktop", dirs[i], lower);
+      if (g_file_test (path, G_FILE_TEST_EXISTS))
+        break;
+      g_free (path);
+      path = NULL;
+    }
   g_free (lower);
 
-  if (!g_file_test (path, G_FILE_TEST_EXISTS))
-    {
-      g_free (path);
-      return NULL;
-    }
+  if (path == NULL)
+    return NULL;
 
   key_file = g_key_file_new ();
   if (g_key_file_load_from_file (key_file, path, G_KEY_FILE_NONE, NULL))

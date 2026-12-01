@@ -566,7 +566,7 @@ parked_icon_send_button (GtkWidget     *item,
   gdisplay = gdk_window_get_display (plug);
   dpy      = GDK_WINDOW_XDISPLAY (plug);
   plug_xid = GDK_WINDOW_XID (plug);
-  root     = RootWindow (dpy, DefaultScreen (dpy));
+  root     = gdk_x11_get_default_root_xwindow ();
 
   gdk_x11_display_error_trap_push (gdisplay);
 

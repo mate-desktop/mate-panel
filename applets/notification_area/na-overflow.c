@@ -518,9 +518,11 @@ na_overflow_disarm_click_watch (NaOverflow *self)
 
   if (self->cw_proc != NULL)
     {
-      /* SIGTERM: the helper leaves its loop on its own and releases the RECORD
-       * context.  force_exit stays as a backstop against a wedged process. */
-      g_subprocess_send_signal (self->cw_proc, SIGTERM);
+      /* SIGKILL, not SIGTERM: this runs from dispose, where nothing can wait
+       * for a graceful exit, and sending SIGTERM immediately before a SIGKILL
+       * only means the helper never gets to act on it.  Killing the client
+       * also drops its XRecord context - X destroys it when the connection
+       * goes away - so there is nothing to wind down by hand. */
       g_subprocess_force_exit (self->cw_proc);
       g_clear_object (&self->cw_proc);
     }

@@ -398,7 +398,16 @@ append_icon_row (NaTrayApplet *applet,
 
   image = gtk_image_new ();
   {
-    GdkPixbuf *pixbuf = item_pixbuf (item, 22);
+    /* The row's artwork, at the size the icon theme uses for menus - the same
+     * scale as the label beside it, and not a number of our own. */
+    gint        icon_size = 0;
+    GtkIconSize menu_size = GTK_ICON_SIZE_MENU;
+    GdkPixbuf  *pixbuf;
+
+    if (!gtk_icon_size_lookup (menu_size, &icon_size, NULL) || icon_size <= 0)
+      icon_size = 22;
+
+    pixbuf = item_pixbuf (item, icon_size);
 
     if (pixbuf != NULL)
       {
