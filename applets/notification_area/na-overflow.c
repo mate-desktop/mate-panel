@@ -462,6 +462,16 @@ na_overflow_click_line_cb (GObject      *source,
 
   line = g_data_input_stream_read_line_finish (in, result, NULL, &error);
 
+  /* A read already in flight when the watch was disarmed is stale: the stream
+   * it was armed on is gone, so a line still buffered in it belongs to a drawer
+   * that no longer exists and must not emit "closed" into it. */
+  if (in != self->cw_in)
+    {
+      self->cw_reading = FALSE;
+      g_object_unref (self);
+      return;
+    }
+
   if (line == NULL)
     {
       /* The helper closed stdout, or we cancelled the read: a normal end,
