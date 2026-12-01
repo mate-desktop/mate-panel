@@ -474,12 +474,20 @@ na_overflow_click_line_cb (GObject      *source,
         }
       else if (!na_overflow_point_inside (self, (gint) px, (gint) py))
         {
+          self->cw_reading = FALSE;
+          /* Emit while our reference is still held - the handler pops the
+           * drawer down, and the object must not die under it - then drop the
+           * reference this read took.  No new read: the window is going away. */
           na_overflow_emit_closed (self);
-          return;   /* the window is already going away, no point reading on */
+          g_object_unref (self);
+          return;
         }
     }
 
+  /* Re-arm BEFORE dropping the reference this read holds: the re-arm takes its
+   * own, so the object stays alive across the unref. */
   na_overflow_read_click_line (self);
+  g_object_unref (self);
 }
 
 static void

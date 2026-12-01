@@ -1884,6 +1884,23 @@ item_removed_cb (NaHost *host,
       g_object_unref (item);
     }
 
+  /* XEmbed bookkeeping holds bare pointers to widgets we do not own, so a
+   * client that disappears while its icon sits in the drawer leaves a dangling
+   * entry behind: unpark_all_xembed() walks xembed_parked at dispose time and
+   * calls gtk_widget_get_window() on every entry, and the park pass reads the
+   * same list.  Drop the item here instead.  There is nothing to bring home -
+   * the X window dies with the plug, which is the whole job of unpark_xembed()
+   * for a live widget. */
+  self->xembed_parked = g_slist_remove (self->xembed_parked, item);
+  self->xembed_pending = g_slist_remove (self->xembed_pending, item);
+
+  /* The press that opened a menu on this icon must not be followed to it. */
+  if (self->fwd_item == GTK_WIDGET (item))
+    {
+      g_object_unref (self->fwd_item);
+      self->fwd_item = NULL;
+    }
+
   self->items = g_slist_remove (self->items, item);
 
   refresh_grid (self);
