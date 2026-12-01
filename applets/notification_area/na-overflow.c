@@ -757,18 +757,12 @@ na_overflow_dispose (GObject *object)
       self->hover_item = NULL;
     }
 
-  g_clear_object (&self->menu);
-
-  /* Take our CSS back out before the widgets it was attached to go away, then
-   * release it: the screen-wide provider belongs to the screen, not to us, and
-   * would otherwise keep styling every button of the session for its lifetime. */
-  if (self->screen_css != NULL)
-    {
-      gtk_style_context_remove_provider_for_screen (
-          gdk_screen_get_default (), GTK_STYLE_PROVIDER (self->screen_css));
-      g_clear_object (&self->screen_css);
-    }
-
+  /* Take our CSS back out while the widgets it was attached to still exist.
+   * Order matters: self->grid is a child of a menu item inside self->menu on
+   * the menu path, so releasing the menu destroys the grid and leaves
+   * self->grid dangling - gtk_widget_get_style_context() on it would then read
+   * freed memory.  The screen-wide providers belong to the screen, not to us,
+   * and would otherwise keep styling every button of the session. */
   if (self->grid_css != NULL)
     {
       if (self->grid != NULL)
@@ -778,12 +772,21 @@ na_overflow_dispose (GObject *object)
       g_clear_object (&self->grid_css);
     }
 
+  if (self->screen_css != NULL)
+    {
+      gtk_style_context_remove_provider_for_screen (
+          gdk_screen_get_default (), GTK_STYLE_PROVIDER (self->screen_css));
+      g_clear_object (&self->screen_css);
+    }
+
   if (self->menu_css != NULL)
     {
       gtk_style_context_remove_provider_for_screen (
           gdk_screen_get_default (), GTK_STYLE_PROVIDER (self->menu_css));
       g_clear_object (&self->menu_css);
     }
+
+  g_clear_object (&self->menu);
 
   G_OBJECT_CLASS (na_overflow_parent_class)->dispose (object);
 }
