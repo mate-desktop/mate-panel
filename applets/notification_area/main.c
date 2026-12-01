@@ -262,8 +262,8 @@ na_preferences_dialog_icon_state_changed (GtkComboBox  *combo,
   NaTrayApplet *applet = user_data;
   const gchar *id = g_object_get_data (G_OBJECT (combo), "na-icon-id");
   gint state = gtk_combo_box_get_active (combo);
-  g_autofree gchar **hidden = NULL;
-  g_autofree gchar **overflow = NULL;
+  g_auto(GStrv) hidden = NULL;
+  g_auto(GStrv) overflow = NULL;
   g_autoptr(GPtrArray) new_hidden = NULL;
   g_autoptr(GPtrArray) new_overflow = NULL;
 
