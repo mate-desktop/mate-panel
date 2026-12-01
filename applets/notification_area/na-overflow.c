@@ -279,10 +279,6 @@ na_overflow_pointer_inside (NaOverflow *self)
   if (w <= 0 || h <= 0)
     return FALSE;
 
-  g_printerr ("NADBG geom ptr=%d,%d win=%d,%d+%dx%d inside=%d\n",
-              px, py, ox, oy, w, h,
-              (int) (px >= ox && px < ox + w && py >= oy && py < oy + h));
-
   if (px >= ox && px < ox + w && py >= oy && py < oy + h)
     return TRUE;
 
@@ -610,11 +606,6 @@ na_overflow_autohide_cb (gpointer data)
         self->outside_since = now;
       else if (now - self->outside_since >= (gint64) self->autohide_ms * 1000)
         hide = TRUE;
-
-      g_printerr ("NADBG poll inside=%d leave_at=%" G_GINT64_FORMAT
-                  " outside_since=%" G_GINT64_FORMAT " autohide=%u hide=%d\n",
-                  (int) na_overflow_pointer_inside (self), self->leave_at,
-                  self->outside_since, self->autohide_ms, (int) hide);
     }
 
   if (hide)
@@ -947,10 +938,6 @@ na_overflow_menu_motion_cb (GtkWidget      *widget,
   else if (self->leave_at == 0)
     self->leave_at = g_get_monotonic_time ();
 
-  g_printerr ("NADBG motion win=%s x=%.0f y=%.0f inside=%d leave_at=%" G_GINT64_FORMAT "\n",
-              (event->window == sw) ? "menu" : "other", event->x, event->y,
-              (int) inside, self->leave_at);
-
   return FALSE;   /* normal propagation continues */
 }
 
@@ -990,9 +977,7 @@ na_overflow_menu_item_leave_cb (GtkWidget        *widget,
    * pointer has been over an icon). Judge by window identity instead. */
   {
     GdkWindow *sw = gtk_widget_get_window (self->menu);
-    g_printerr ("NADBG leave win=%s detail=%d mode=%d hover=%d\n",
-                (sw != NULL && event->window == sw) ? "menu" : "other",
-                event->detail, event->mode, self->hover_item != NULL);
+
     if (sw == NULL || event->window != sw)
       {
         /* A crossing on an icon's window: stamp TENTATIVELY.  The next enter on
@@ -1574,75 +1559,71 @@ na_overflow_new (void)
       gtk_menu_shell_append (GTK_MENU_SHELL (self->menu), item);
       gtk_widget_show_all (item);
 
-      if (g_getenv ("NA_PLAIN") == NULL)
-        {
       /* The drawer is a single menu item, so the theme paints that item's
-         * prelight across the whole drawer.  The item is only a container here -
-         * drop its background so the hover feedback comes from the icon under
-         * the pointer (crossings are forwarded to it by the shield below).
-         * Padding is deliberately left alone: zeroing it shrinks the cells. */
-        {
-          GtkStyleContext *ctx = gtk_widget_get_style_context (item);
-          GtkCssProvider  *prov = gtk_css_provider_new ();
-  
-          /* The icons are flattened too (no button chrome of their own):
-           * the hover highlight is painted by na_overflow_hover_draw_cb()
-           * underneath them, and any opaque button background would hide
-           * it again. */
-          gtk_css_provider_load_from_data (prov,
-              "menuitem.na-overflow-host,"
-              "menuitem.na-overflow-host:hover,"
-              "menuitem.na-overflow-host:selected {"
-              "  background: none;"
-              "  background-image: none;"
-              "  box-shadow: none;"
-              /* The theme's item padding is the whole extra size of the drawer
-               * on this path: with it the menu came out noticeably larger than
-               * the X11 popup.  Zero it and put the same 4 px back on the grid
-               * below, so both backends measure the same. */
-              "  padding: 0; }"
-              ".na-overflow-icon {"
-              "  background: none;"
-              "  background-image: none;"
-              "  border-color: transparent;"
-              "  box-shadow: none; }", -1, NULL);
-          /* For the screen, not for the item's context: a provider added to one
-           * widget's context applies to that widget only, so a rule targeting
-           * the icons never reached them from here. */
-          gtk_style_context_add_provider_for_screen (gdk_screen_get_default (),
-                                                     GTK_STYLE_PROVIDER (prov),
-                                                     GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-          gtk_style_context_add_class (ctx, "na-overflow-host");
-          g_object_unref (prov);
-        }
-  
-        g_signal_connect (item, "motion-notify-event",
-                          G_CALLBACK (na_overflow_hover_motion_cb), self);
-        /* Full-height highlight band on the item (paints the padding around
-         * the grid; the cell body is painted by the child painter - see
-         * na_overflow_stripe_draw_cb).  connect, not connect_after: the item
-         * draws its children in the default handler, and the band has to sit
-         * under them. */
-        g_signal_connect (item, "draw",
-                          G_CALLBACK (na_overflow_stripe_draw_cb), self);
-        /* The children only carry the crossing wiring (see
-         * na_overflow_grid_child_added_cb); the highlight itself is the
-         * full-height band drawn by the stripe handler above - the icon
-         * surfaces are transparent (the CSS flattens the button chrome),
-         * so it shows through them. */
-        g_signal_connect (self->grid, "add",
-                          G_CALLBACK (na_overflow_grid_child_added_cb), self);
-        {
-          GList *ch = gtk_container_get_children (GTK_CONTAINER (self->grid));
-          GList *c;
-          for (c = ch; c != NULL; c = c->next)
-            na_overflow_grid_child_added_cb (GTK_CONTAINER (self->grid),
-                                             c->data, self);
-          g_list_free (ch);
-        }
-        gtk_widget_add_events (item, GDK_POINTER_MOTION_MASK);
-  
-          }
+       * prelight across the whole drawer.  The item is only a container here -
+       * drop its background so the hover feedback comes from the icon under
+       * the pointer (crossings are forwarded to it by the shield below).
+       * Padding is deliberately left alone: zeroing it shrinks the cells. */
+      {
+        GtkStyleContext *ctx = gtk_widget_get_style_context (item);
+        GtkCssProvider  *prov = gtk_css_provider_new ();
+
+        /* The icons are flattened too (no button chrome of their own):
+         * the hover highlight is painted by na_overflow_hover_draw_cb()
+         * underneath them, and any opaque button background would hide
+         * it again. */
+        gtk_css_provider_load_from_data (prov,
+            "menuitem.na-overflow-host,"
+            "menuitem.na-overflow-host:hover,"
+            "menuitem.na-overflow-host:selected {"
+            "  background: none;"
+            "  background-image: none;"
+            "  box-shadow: none;"
+            /* The theme's item padding is the whole extra size of the drawer
+             * on this path: with it the menu came out noticeably larger than
+             * the X11 popup.  Zero it and put the same 4 px back on the grid
+             * below, so both backends measure the same. */
+            "  padding: 0; }"
+            ".na-overflow-icon {"
+            "  background: none;"
+            "  background-image: none;"
+            "  border-color: transparent;"
+            "  box-shadow: none; }", -1, NULL);
+        /* For the screen, not for the item's context: a provider added to one
+         * widget's context applies to that widget only, so a rule targeting
+         * the icons never reached them from here. */
+        gtk_style_context_add_provider_for_screen (gdk_screen_get_default (),
+                                                   GTK_STYLE_PROVIDER (prov),
+                                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+        gtk_style_context_add_class (ctx, "na-overflow-host");
+        g_object_unref (prov);
+      }
+
+      g_signal_connect (item, "motion-notify-event",
+                        G_CALLBACK (na_overflow_hover_motion_cb), self);
+      /* Full-height highlight band on the item (paints the padding around
+       * the grid; the cell body is painted by the child painter - see
+       * na_overflow_stripe_draw_cb).  connect, not connect_after: the item
+       * draws its children in the default handler, and the band has to sit
+       * under them. */
+      g_signal_connect (item, "draw",
+                        G_CALLBACK (na_overflow_stripe_draw_cb), self);
+      /* The children only carry the crossing wiring (see
+       * na_overflow_grid_child_added_cb); the highlight itself is the
+       * full-height band drawn by the stripe handler above - the icon
+       * surfaces are transparent (the CSS flattens the button chrome),
+       * so it shows through them. */
+      g_signal_connect (self->grid, "add",
+                        G_CALLBACK (na_overflow_grid_child_added_cb), self);
+      {
+        GList *ch = gtk_container_get_children (GTK_CONTAINER (self->grid));
+        GList *c;
+        for (c = ch; c != NULL; c = c->next)
+          na_overflow_grid_child_added_cb (GTK_CONTAINER (self->grid),
+                                           c->data, self);
+        g_list_free (ch);
+      }
+      gtk_widget_add_events (item, GDK_POINTER_MOTION_MASK);
 
       g_signal_connect (self->menu, "deactivate",
                         G_CALLBACK (na_overflow_deactivate_cb), self);
@@ -1843,9 +1824,6 @@ na_overflow_stripe_draw_cb (GtkWidget *item,
   gint           left = 0, wid = 1, top = 0, hei = 1, ncols = 0, nrows = 1;
   gdouble        cw, ch, x0, x1, y0, y1;
 
-  if (g_getenv ("NA_PLAIN") != NULL)
-    return FALSE;
-
   if (self->hover_item == NULL)
     return FALSE;
 
@@ -2019,7 +1997,7 @@ na_overflow_band_draw_cb (GtkWidget *widget,
   gint           ncols = 1, nrows = 1;
   gdouble        cw, ch, x0, x1, y0, y1;
 
-  if (g_getenv ("NA_PLAIN") != NULL || self->hover_item == NULL)
+  if (self->hover_item == NULL)
     return FALSE;
 
   if (!gtk_widget_get_realized (self->grid))
