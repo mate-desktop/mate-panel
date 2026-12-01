@@ -96,6 +96,8 @@ struct _NaGrid
   guint       park_idle;       /* idle source id, 0 when none pending */
   guint       remap_timeout;   /* delayed remap of the drawer, 0 = none */
   guint       tooltip_rearm_id; /* delayed chevron tooltip re-arm, 0 = none */
+  guint       tooltip_hold_id;  /* 2 s auto-dismiss of the chevron tooltip, 0 = none */
+  gboolean    tooltip_held;     /* the hold expired: stay quiet until the pointer leaves */
   guint       second_pass_timeout; /* delayed second layout pass, 0 = none */
 
   guint       relaying;
@@ -1718,6 +1720,7 @@ chevron_tooltip_rearm_cb (gpointer data)
   NaGrid *self = data;
 
   self->tooltip_rearm_id = 0;
+  self->tooltip_held = FALSE;   /* a fresh hover may show it again */
   gtk_widget_set_has_tooltip (self->chevron, TRUE);
   gtk_widget_set_tooltip_text (self->chevron, _("Show hidden tray icons"));
   return G_SOURCE_REMOVE;
@@ -1731,6 +1734,66 @@ chevron_tooltip_rearm_later (NaGrid *self)
 
   self->tooltip_rearm_id = g_timeout_add (CHEVRON_TOOLTIP_REARM_MS,
                                           chevron_tooltip_rearm_cb, self);
+}
+
+/* GTK3 has no auto-dismiss for a tooltip: once shown, it stays until the
+ * pointer leaves the widget or moves inside it.  A label that sits over the
+ * panel's free side for as long as the pointer rests on the chevron is in the
+ * way, so keep it up for a fixed time and then stay quiet until the pointer
+ * has actually left.  Dismissal reuses chevron_tooltip_off(): on X11 that is
+ * the flag plus a re-query, on Wayland the text clear, because the query is a
+ * no-op there. */
+#define CHEVRON_TOOLTIP_HOLD_MS 2000
+
+static gboolean
+chevron_tooltip_hold_cb (gpointer data)
+{
+  NaGrid *self = data;
+
+  self->tooltip_hold_id = 0;
+  self->tooltip_held = TRUE;
+
+  chevron_tooltip_off (self);
+  return G_SOURCE_REMOVE;
+}
+
+/* Returning TRUE keeps GTK from falling back to the text set on the widget, and
+ * an empty tooltip is not shown at all - that is how the held state keeps the
+ * label away while the pointer rests on the chevron. */
+static gboolean
+chevron_query_tooltip_cb (GtkWidget  *widget,
+                          gint        x,
+                          gint        y,
+                          gboolean    keyboard_mode,
+                          GtkTooltip *tooltip,
+                          NaGrid     *self)
+{
+  if (self->tooltip_held)
+    return TRUE;
+
+  gtk_tooltip_set_text (tooltip, _("Show hidden tray icons"));
+
+  if (self->tooltip_hold_id == 0)
+    self->tooltip_hold_id = g_timeout_add (CHEVRON_TOOLTIP_HOLD_MS,
+                                           chevron_tooltip_hold_cb, self);
+  return TRUE;
+}
+
+static gboolean
+chevron_leave_cb (GtkWidget      *widget,
+                  GdkEventCrossing *event,
+                  NaGrid         *self)
+{
+  if (self->tooltip_hold_id != 0)
+    {
+      g_source_remove (self->tooltip_hold_id);
+      self->tooltip_hold_id = 0;
+    }
+
+  /* Re-arm: clears the held state once the delay is over and puts the text
+   * back, so hovering again shows the label from scratch. */
+  chevron_tooltip_rearm_later (self);
+  return FALSE;
 }
 
 static void
@@ -1931,6 +1994,10 @@ na_grid_init (NaGrid *self)
 
   g_signal_connect (self->chevron, "toggled",
                     G_CALLBACK (chevron_toggled_cb), self);
+  g_signal_connect (self->chevron, "query-tooltip",
+                    G_CALLBACK (chevron_query_tooltip_cb), self);
+  g_signal_connect (self->chevron, "leave-notify-event",
+                    G_CALLBACK (chevron_leave_cb), self);
 
   /* main.c drives orientation changes through gtk_orientable_set_orientation();
    * without this the chevron would keep pointing at the old screen edge. */
@@ -2159,6 +2226,12 @@ na_grid_dispose (GObject *object)
     {
       g_source_remove (self->tooltip_rearm_id);
       self->tooltip_rearm_id = 0;
+    }
+
+  if (self->tooltip_hold_id != 0)
+    {
+      g_source_remove (self->tooltip_hold_id);
+      self->tooltip_hold_id = 0;
     }
 
   /* unrealize deliberately keeps the SNI host alive, so this is the only place
