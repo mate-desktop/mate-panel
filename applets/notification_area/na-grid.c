@@ -1108,7 +1108,6 @@ layout_overflow_grid (NaGrid  *self,
   gtk_grid_set_row_homogeneous (grid, TRUE);
   gint      extent;
   gint      n    = 0;
-  gint      cell_w, max_cell_w = 0, max_cell_h = 0;
 
   /* Homogeneous again now that every overflow item owns a real cell in this
    * grid (SNI buttons directly, parked sockets through a placeholder box):
@@ -1211,14 +1210,10 @@ layout_overflow_grid (NaGrid  *self,
            * the requisition of its old surface and stopped it from growing
            * when the surface did. */
           gtk_widget_set_size_request (widget, -1, -1);
-          cell_w = extent;
-          gtk_widget_set_size_request (cell, cell_w, extent);
-
         }
       else
         {
           GdkWindow *sw = gtk_widget_get_window (widget);
-          gint       sw_w = (sw != NULL) ? gdk_window_get_width (sw) : extent;
 
           /* Shrink an embedded window that is larger than the cell, never
            * grow it: growing made the client keep its artwork in a corner
@@ -1238,19 +1233,15 @@ layout_overflow_grid (NaGrid  *self,
                * was closed and opened again. */
               gdk_window_invalidate_rect (sw, NULL, TRUE);
               gdk_window_process_updates (sw, TRUE);
-              sw_w = extent;
             }
-
-          cell_w = MAX (MIN (sw_w, extent), extent);
-          gtk_widget_set_size_request (cell, cell_w, extent);
         }
 
-      /* The grid is homogeneous, so every cell ends up the size of the largest
-       * one requested; track it to state the drawer's size up front. */
-      if (cell_w > max_cell_w)
-        max_cell_w = cell_w;
-      if (extent > max_cell_h)
-        max_cell_h = extent;
+      /* Every cell is the size of the icon.  Stating it once, here and for all
+       * items, is what keeps the drawer's width a clean multiple of the extent:
+       * mixing MAX(window, extent) for embedded icons with `extent` for SNI
+       * icons produced unequal cells (measured 51/52/66/67 px at extent 49) and
+       * icons went missing. */
+      gtk_widget_set_size_request (cell, extent, extent);
 
       /* Expansion must go: place_item() set it for every item (upstream
        * behaviour, needed on the panel), and here it lets the SNI buttons
@@ -1258,11 +1249,6 @@ layout_overflow_grid (NaGrid  *self,
        * pitch - that is the overlap. */
       gtk_widget_set_hexpand (cell, FALSE);
       gtk_widget_set_vexpand (cell, FALSE);
-
-      /* One size for every cell, no exceptions: mixing MAX(window, extent)
-       * for embedded icons with `extent` for SNI icons produced unequal cells
-       * (measured 51/52/66/67 px at extent 49) and icons went missing. */
-      gtk_widget_set_size_request (cell, extent, extent);
 
       gtk_container_child_get (GTK_CONTAINER (grid), cell,
                                "left-attach", &left_attach,
@@ -1288,10 +1274,10 @@ layout_overflow_grid (NaGrid  *self,
    * but the layout above knows exactly how many cells of what size it placed:
    * the grid is homogeneous, so it is the largest cell times the filled rows
    * and columns. */
-  if (n > 0 && max_cell_w > 0)
+  if (n > 0 && extent > 0)
     na_overflow_set_nominal_size (self->overflow,
-                                  MIN (n, cols) * max_cell_w,
-                                  ((n + cols - 1) / cols) * max_cell_h);
+                                  MIN (n, cols) * extent,
+                                  ((n + cols - 1) / cols) * extent);
   else
     na_overflow_set_nominal_size (self->overflow, 0, 0);
 
@@ -1800,24 +1786,17 @@ static void
 chevron_toggled_cb (GtkToggleButton *button,
                     NaGrid          *self)
 {
-
   if (!gtk_toggle_button_get_active (button))
     {
       na_overflow_popdown (self->overflow);
       return;
     }
 
-  if (!na_overflow_popup (self->overflow,
-                          GTK_WIDGET (button),
-                          gtk_orientable_get_orientation (GTK_ORIENTABLE (self))))
-    {
-      /* The popup refused to open (no seat grab available).  Leave the arrow
-       * unpressed rather than showing a button that lies about its state. */
-      g_signal_handlers_block_by_func (button, chevron_toggled_cb, self);
-      gtk_toggle_button_set_active (button, FALSE);
-      g_signal_handlers_unblock_by_func (button, chevron_toggled_cb, self);
-      return;
-    }
+  /* Cannot refuse: every path inside returns TRUE, the only FALSE returns are
+   * the argument guards. */
+  na_overflow_popup (self->overflow,
+                     GTK_WIDGET (button),
+                     gtk_orientable_get_orientation (GTK_ORIENTABLE (self)));
 
   /* Opening the drawer does not go through refresh_grid.  Park synchronously
    * here - na_overflow_popup() has already realized and shown the drawer, so
