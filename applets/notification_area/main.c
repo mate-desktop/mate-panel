@@ -398,14 +398,20 @@ append_icon_row (NaTrayApplet *applet,
 
   image = gtk_image_new ();
   {
-    /* The row's artwork, at the size the icon theme uses for menus - the same
-     * scale as the label beside it, and not a number of our own. */
-    gint        icon_size = 0;
-    GtkIconSize menu_size = GTK_ICON_SIZE_MENU;
+    /* The row's artwork at the size the tray itself draws icons: min-icon-size
+     * is the user's own setting for exactly that, so the row previews what the
+     * panel will show.  Only if it is unset fall back to the icon theme's menu
+     * size, and to 22 px if the theme registers none. */
+    gint        icon_size = applet->priv->min_icon_size;
     GdkPixbuf  *pixbuf;
 
-    if (!gtk_icon_size_lookup (menu_size, &icon_size, NULL) || icon_size <= 0)
-      icon_size = 22;
+    if (icon_size <= 0)
+      {
+        GtkIconSize menu_size = GTK_ICON_SIZE_MENU;
+
+        if (!gtk_icon_size_lookup (menu_size, &icon_size, NULL) || icon_size <= 0)
+          icon_size = 22;
+      }
 
     pixbuf = item_pixbuf (item, icon_size);
 
