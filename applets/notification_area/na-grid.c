@@ -1806,7 +1806,11 @@ chevron_toggled_cb (GtkToggleButton *button,
     schedule_park (self);   /* not everything fitted yet: finish from the queue */
   reposition_parked (self);
 
-  self->remap_timeout = g_timeout_add (150, drawer_remap_cb, self);
+  /* One remap at a time: a second toggle before the first timer fires would
+   * overwrite the id, and the orphaned source would then fire with a stale
+   * self->remap_timeout = 0.  A pending timer already does what we want. */
+  if (self->remap_timeout == 0)
+    self->remap_timeout = g_timeout_add (150, drawer_remap_cb, self);
 
   chevron_tooltip_off (self);
 }
