@@ -262,6 +262,16 @@ static NaHost *find_sni_host (NaGrid *self);
 static gint   compute_icon_extent (NaGrid *self);
 static void unpark_xembed (NaGrid *self, GtkWidget *item);
 static void unpark_all_xembed (NaGrid *self);
+
+/* "destroy" arrives while our own window and the parked sockets still exist;
+ * dispose comes after the container has already destroyed its children. */
+static void
+na_grid_destroy_cb (GtkWidget *widget,
+                    NaGrid    *self)
+{
+  self->destroying = TRUE;
+  unpark_all_xembed (self);
+}
 static void reposition_parked (NaGrid *self);
 static void schedule_park (NaGrid *self);
 static void na_grid_orientation_notify (GObject    *object,
@@ -2003,6 +2013,13 @@ na_grid_init (NaGrid *self)
    * without this the chevron would keep pointing at the old screen edge. */
   g_signal_connect (self, "notify::orientation",
                     G_CALLBACK (na_grid_orientation_notify), self);
+
+  /* Bring parked XEmbed sockets home on "destroy", NOT in dispose: a container
+   * destroys its children before its own dispose runs, so by dispose time the
+   * sockets in xembed_parked are already gone and walking them would touch
+   * freed widgets.  "destroy" runs while the windows still exist, which is also
+   * the only moment the reparent can accomplish anything. */
+  g_signal_connect (self, "destroy", G_CALLBACK (na_grid_destroy_cb), self);
 
   self->chevron_icon = NULL;
 }
