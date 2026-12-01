@@ -59,11 +59,16 @@ void            na_grid_set_min_icon_size       (NaGrid *grid,
 GtkWidget      *na_grid_new                     (GtkOrientation orientation);
 void            na_grid_force_redraw            (NaGrid *grid);
 
-/* Overflow support.  The id lists are matched against na_item_get_id() and are
- * only honoured for StatusNotifierItem icons: XEmbed icons always stay on the
- * panel, because keeping an embedded socket unmapped for a long time is not
- * something every client survives.  Both lists empty means an ordinary,
- * unpatched-looking notification area. */
+/* Overflow support.  The id lists are matched against na_item_get_id().
+ *
+ * Both kinds of icon can be hidden or parked in the drawer, by two different
+ * mechanisms: a StatusNotifierItem is our own widget, so the WIDGET moves into
+ * the drawer grid; an XEmbed client paints into a foreign X window, so the
+ * widget stays a child of the panel and only its WINDOW is reparented (see the
+ * "XEmbed parking" block in na-grid.c) - moving the widget would take the plug
+ * down with it.
+ *
+ * Both lists empty means an ordinary, unpatched-looking notification area. */
 void            na_grid_set_hidden_icons        (NaGrid             *grid,
                                                  const gchar *const *ids);
 void            na_grid_set_overflow_icons      (NaGrid             *grid,

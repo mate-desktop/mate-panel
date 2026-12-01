@@ -2267,6 +2267,22 @@ na_grid_dispose (GObject *object)
       self->second_pass_timeout = 0;
     }
 
+  /* Both of these carry a bare self and fire on a widget that is going away:
+   * repaint_later_cb() queues a draw on self->overflow, which dispose releases
+   * below, and reopen_chevron_cb() toggles self->chevron.  A source left armed
+   * here runs after finalize and touches freed memory. */
+  if (self->repaint_pending != 0)
+    {
+      g_source_remove (self->repaint_pending);
+      self->repaint_pending = 0;
+    }
+
+  if (self->reopen_pending != 0)
+    {
+      g_source_remove (self->reopen_pending);
+      self->reopen_pending = 0;
+    }
+
   if (self->fwd_item != NULL)
     {
       g_object_unref (self->fwd_item);

@@ -96,6 +96,13 @@ struct _NaOverflow
   gboolean      use_menu;
   gboolean      menu_up;
 
+  /* CSS we add ourselves, kept so dispose can take it back out: the screen-wide
+   * provider otherwise outlives the drawer and keeps restyling every button of
+   * the session. */
+  GtkCssProvider *screen_css;
+  GtkCssProvider *grid_css;
+  GtkCssProvider *menu_css;
+
   /* Re-entrancy guard for the click redispatch of the menu path: feeding a
    * button event to the icon under the cursor propagates it back up through
    * this same item handler, which must not redispatch it a second time. */
@@ -138,13 +145,16 @@ struct _NaOverflow
    * client keeps a stuck pressed state. */
   gboolean      forwarded_press;
 
-  /* Click watching, through a SEPARATE PROCESS.
+  /* Click watching, through a SEPARATE PROCESS: the "clickwatch" helper.
    *
-   * XRecord cannot live in the applet: GDK drains the shared socket first, and
-   * combining the two in one process hung the applet (measured twice). A
-   * separate process removes the conflict by construction - it has neither GDK
-   * nor an Xlib connection in common with us. If it hangs, the panel does not
-   * notice; if it fails to start, the pointer poll below still dismisses.
+   * The drawer has to close when the user clicks outside it, and on X11 the
+   * only reliable way to see a click that lands on some other application's
+   * window is XRecord.  XRecord cannot live in the applet: GDK drains the shared
+   * socket first, and combining the two in one process hung the applet (measured
+   * twice). A separate process removes the conflict by construction - it has
+   * neither GDK nor an Xlib connection in common with us. If it hangs, the panel
+   * does not notice; if it fails to start, the pointer poll above still
+   * dismisses.
    *
    * Nothing is grabbed: RECORD only duplicates events, so each click still
    * reaches its own window, parked XEmbed icons included. */
@@ -749,6 +759,32 @@ na_overflow_dispose (GObject *object)
 
   g_clear_object (&self->menu);
 
+  /* Take our CSS back out before the widgets it was attached to go away, then
+   * release it: the screen-wide provider belongs to the screen, not to us, and
+   * would otherwise keep styling every button of the session for its lifetime. */
+  if (self->screen_css != NULL)
+    {
+      gtk_style_context_remove_provider_for_screen (
+          gdk_screen_get_default (), GTK_STYLE_PROVIDER (self->screen_css));
+      g_clear_object (&self->screen_css);
+    }
+
+  if (self->grid_css != NULL)
+    {
+      if (self->grid != NULL)
+        gtk_style_context_remove_provider (
+            gtk_widget_get_style_context (self->grid),
+            GTK_STYLE_PROVIDER (self->grid_css));
+      g_clear_object (&self->grid_css);
+    }
+
+  if (self->menu_css != NULL)
+    {
+      gtk_style_context_remove_provider_for_screen (
+          gdk_screen_get_default (), GTK_STYLE_PROVIDER (self->menu_css));
+      g_clear_object (&self->menu_css);
+    }
+
   G_OBJECT_CLASS (na_overflow_parent_class)->dispose (object);
 }
 
@@ -824,11 +860,15 @@ na_overflow_init (NaOverflow *self)
                                      " transition: none;"
                                      " box-shadow: none; }",
                                      -1, NULL);
+    /* Just below GTK_STYLE_PROVIDER_PRIORITY_USER: the theme's hover animation
+     * has to lose (APPLICATION is 600), but a rule the user wrote in
+     * ~/.config/gtk-3.0/gtk.css must still win over ours - at USER priority
+     * whichever provider was added last takes the tie, and that would be us. */
     gtk_style_context_add_provider_for_screen (
         gdk_screen_get_default (),
         GTK_STYLE_PROVIDER (css),
-        GTK_STYLE_PROVIDER_PRIORITY_USER);
-    g_object_unref (css);
+        GTK_STYLE_PROVIDER_PRIORITY_USER - 1);
+    self->screen_css = css;   /* kept for dispose, owns the only reference */
   }
 
   /* The theme's button padding made an icon cell request extent+2..4 px
@@ -849,8 +889,8 @@ na_overflow_init (NaOverflow *self)
      * extent), which made the cells unequal and hid an icon. */
     gtk_style_context_add_provider (gtk_widget_get_style_context (self->grid),
                                     GTK_STYLE_PROVIDER (css),
-                                    GTK_STYLE_PROVIDER_PRIORITY_USER);
-    g_object_unref (css);
+                                    GTK_STYLE_PROVIDER_PRIORITY_USER - 1);
+    self->grid_css = css;   /* kept for dispose, owns the only reference */
   }
 
 #ifdef HAVE_X11
@@ -1601,12 +1641,14 @@ na_overflow_new (void)
             "  box-shadow: none; }", -1, NULL);
         /* For the screen, not for the item's context: a provider added to one
          * widget's context applies to that widget only, so a rule targeting
-         * the icons never reached them from here. */
+         * the icons never reached them from here.  Kept for dispose - the
+         * screen holds its own reference, so dropping ours would leave the
+         * rules restyling menu items for the rest of the session. */
         gtk_style_context_add_provider_for_screen (gdk_screen_get_default (),
                                                    GTK_STYLE_PROVIDER (prov),
                                                    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
         gtk_style_context_add_class (ctx, "na-overflow-host");
-        g_object_unref (prov);
+        self->menu_css = prov;
       }
 
       g_signal_connect (item, "motion-notify-event",
@@ -1668,7 +1710,7 @@ na_overflow_get_grid (NaOverflow *self)
  * clamped to the monitor the panel actually lives on.  Uses the monitor API
  * rather than fixedtip's WidthOfScreen() so a panel on a secondary monitor
  * gets its popup on that same monitor. */
-void
+static void
 na_overflow_position (NaOverflow *self)
 {
   GdkScreen      *screen;
@@ -2471,13 +2513,13 @@ na_overflow_popup (NaOverflow   *self,
 void
 na_overflow_popdown (NaOverflow *self)
 {
+  g_return_if_fail (NA_IS_OVERFLOW (self));
+
   if (self->hover_poll != 0)
     {
       g_source_remove (self->hover_poll);
       self->hover_poll = 0;
     }
-
-  g_return_if_fail (NA_IS_OVERFLOW (self));
 
   /* The painted hover highlight references a child of the drawer: drop it on
    * every close, or the next open starts with a stale cell lit up (and a
