@@ -35,6 +35,8 @@
 #include "status-notifier/sn-item.h"
 
 static gboolean na_overflow_point_in_widget (GtkWidget *widget, gint px, gint py);
+static void na_overflow_note_inside (NaOverflow *self);
+static void na_overflow_note_outside (NaOverflow *self);
 static gboolean na_overflow_cell_enter_cb (GtkWidget *child, GdkEventCrossing *event, gpointer user_data);
 #ifdef HAVE_WAYLAND
 static gboolean na_overflow_hover_motion_cb (GtkWidget *widget, GdkEventMotion *event, gpointer user_data);
@@ -984,15 +986,44 @@ na_overflow_menu_motion_cb (GtkWidget      *widget,
    * the event propagates, so only the window identity is usable. */
   if (sw != NULL && event->window != sw)
     {
-      /* Arrived on a descendant (an SNI button owns a window).  While a hover
-       * is live the pointer is over an icon, i.e. inside.  With no live hover
-       * this is the pointer's final motion carrying the icon's window AFTER
-       * the leave crossing - wayfire delivers no motion once the pointer is
-       * off the surface, so this is the only channel that reports "gone". */
-      if (self->hover_item != NULL)
-        self->leave_at = 0;
-      else if (self->leave_at == 0)
-        self->leave_at = g_get_monotonic_time ();
+      /* Arrived on a descendant (an SNI button owns a window).  Motion STOPS
+       * being delivered once the pointer leaves an icon - see the crossings
+       * below - so this carries the pointer's last position instead.
+       *
+       * Two coordinate spaces turn up here, and trusting either one blindly
+       * gets it wrong: measured on wayfire, a motion arriving on a descendant
+       * WHILE the pointer left through the drawer's corner carried x=1793 for
+       * a drawer whose rect starts at 1794 - root coordinates, not the
+       * button-relative ones this branch used to assume.  So decide by what
+       * the values can possibly mean: a coordinate larger than the drawer
+       * itself cannot be button-relative. */
+      if (event->x >= self->menu_rect.width ||
+          event->y >= self->menu_rect.height)
+        {
+          /* Root-relative: compare, exactly like the shell branch below. */
+          inside = event->x >= self->menu_rect.x &&
+                   event->x <  self->menu_rect.x + self->menu_rect.width &&
+                   event->y >= self->menu_rect.y &&
+                   event->y <  self->menu_rect.y + self->menu_rect.height;
+
+          if (inside)
+            na_overflow_note_inside (self);
+          else
+            na_overflow_note_outside (self);
+        }
+      else if (self->hover_item != NULL)
+        {
+          /* Small values: button-relative and not re-translated, so the
+           * position is unknowable here.  A live hover means the pointer is
+           * over an icon; with none, this is its final motion and it is gone.
+           * A tentative stamp from an icon leave is repaired by the next cell
+           * enter, so this must not clear one it did not write. */
+          na_overflow_note_inside (self);
+        }
+      else
+        {
+          na_overflow_note_outside (self);
+        }
 
       return FALSE;
     }
@@ -1056,6 +1087,7 @@ na_overflow_menu_item_leave_cb (GtkWidget        *widget,
          * a neighbour icon or on the drawer background repairs it within the
          * dwell (see the enter handler).  This is the only channel that reports
          * the pointer leaving on Wayland, where motion stops being delivered. */
+
         if (self->leave_at == 0)
           self->leave_at = g_get_monotonic_time ();
         return FALSE;
@@ -1981,6 +2013,7 @@ na_overflow_hover_clear_cb (gpointer data)
 static void
 na_overflow_note_inside (NaOverflow *self)
 {
+
   if (self->leave_at != 0)
     {
       self->leave_at = 0;
@@ -1991,6 +2024,7 @@ na_overflow_note_inside (NaOverflow *self)
 static void
 na_overflow_note_outside (NaOverflow *self)
 {
+
   if (self->leave_at == 0)
     self->leave_at = g_get_monotonic_time ();
 }
@@ -2035,6 +2069,7 @@ na_overflow_cell_leave_cb (GtkWidget        *child,
 
   /* Guard against the leave of a cell we already left (enter of the next
    * icon may arrive first under a grab): only clear if WE are lit. */
+
   if (self->hover_item == child)
     {
       /* Leaving the lit icon is the only reliable "the pointer went away"
