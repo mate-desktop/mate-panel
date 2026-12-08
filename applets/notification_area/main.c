@@ -481,49 +481,94 @@ cmp_str_ptr (gconstpointer a,
  * throws away every setting at once.  A running application needs no cross: its
  * combo moves it back to "Shown on the panel" just as well.
  *
- * Sized from row_icon_size(), not from a stock icon size: the drawer draws its
- * icons at min-icon-size, and a cross at the theme's 16 px looks shrunken next
- * to a 24 px row icon.  GtkImage honours pixel-size for a symbolic icon, and a
- * symbolic icon takes its colour from CSS, which is how it gets to be red. */
+ * The artwork is drawn here, not taken from the icon theme.  A symbolic icon
+ * would have been the obvious choice, but its colour comes from the style
+ * context the icon is drawn in, and a provider added to the button's own
+ * context does not reach the GtkImage child: measured, the cross came out in the
+ * theme's foreground colour, i.e. plain grey.  Painting a filled red disc with a
+ * white cross is both theme-proof and unmistakably a delete button, which a thin
+ * grey glyph is not. */
+#define NA_FORGET_RED      0.753, 0.110, 0.157   /* #c01c28 */
+#define NA_FORGET_RED_HOT  0.878, 0.106, 0.141   /* #e01b24 */
+
+static cairo_surface_t *
+forget_icon_surface (gint    size,
+                     gdouble r,
+                     gdouble g,
+                     gdouble b)
+{
+  cairo_surface_t *surface;
+  cairo_t         *cr;
+  gdouble          radius = size / 2.0;
+  gdouble          arm = size * 0.24;      /* half-length of a cross stroke */
+  gdouble          width = MAX (2.0, size * 0.11);
+
+  surface = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, size, size);
+  cr = cairo_create (surface);
+
+  cairo_set_antialias (cr, CAIRO_ANTIALIAS_BEST);
+
+  /* The disc: a solid red target reads as "remove" at a glance, and gives the
+   * white cross something to sit on so it survives a light panel theme too. */
+  cairo_arc (cr, radius, radius, radius - 0.5, 0, 2 * G_PI);
+  cairo_set_source_rgb (cr, r, g, b);
+  cairo_fill (cr);
+
+  /* The cross, drawn as two strokes with round caps: crisper than a font glyph
+   * and it scales exactly to the row's icon size. */
+  cairo_set_source_rgb (cr, 1.0, 1.0, 1.0);
+  cairo_set_line_width (cr, width);
+  cairo_set_line_cap (cr, CAIRO_LINE_CAP_ROUND);
+  cairo_move_to (cr, radius - arm, radius - arm);
+  cairo_line_to (cr, radius + arm, radius + arm);
+  cairo_move_to (cr, radius + arm, radius - arm);
+  cairo_line_to (cr, radius - arm, radius + arm);
+  cairo_stroke (cr);
+
+  cairo_destroy (cr);
+  cairo_surface_flush (surface);
+
+  return surface;
+}
+
 static GtkWidget *
 forget_button_new (NaTrayApplet *applet)
 {
   GtkWidget *button;
   GtkWidget *image;
-  GtkStyleContext *ctx;
   gint size = row_icon_size (applet);
 
   button = gtk_button_new ();
   gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
-  gtk_widget_set_tooltip_text (button, _("Forget this setting"));
+  gtk_widget_set_tooltip_text (button,
+                               _("Forget this setting"));
   gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
   gtk_widget_set_halign (button, GTK_ALIGN_CENTER);
-  /* Room for the button's own padding around the artwork, so the cross keeps
-   * its pixel size instead of being clipped by the theme's minimum size. */
-  gtk_widget_set_size_request (button, size + 8, size + 8);
+  /* The disc IS the artwork, so the button adds no padding of its own: its
+   * minimum size is the theme's, which is close enough to the icon and keeps
+   * the cross from being clipped. */
+  gtk_widget_set_size_request (button, size + 6, size + 6);
 
-  image = gtk_image_new_from_icon_name ("window-close-symbolic",
-                                        GTK_ICON_SIZE_MENU);
-  gtk_image_set_pixel_size (GTK_IMAGE (image), size);
+  image = gtk_image_new ();
+  gtk_widget_set_valign (image, GTK_ALIGN_CENTER);
+  gtk_widget_set_halign (image, GTK_ALIGN_CENTER);
   gtk_widget_show (image);
   gtk_container_add (GTK_CONTAINER (button), image);
 
-  ctx = gtk_widget_get_style_context (button);
+  /* Two surfaces per button: the normal red and a brighter one for hover.  They
+   * are swapped on crossing, which needs no CSS and cannot be overridden by the
+   * user's theme. */
   {
-    GtkCssProvider *prov = gtk_css_provider_new ();
+    cairo_surface_t *normal = forget_icon_surface (size, NA_FORGET_RED);
+    cairo_surface_t *hot    = forget_icon_surface (size, NA_FORGET_RED_HOT);
 
-    /* The provider goes on the button's own context: the row destroys the
-     * widget, and the context takes the provider with it, so nothing leaks
-     * into the rest of the dialog. */
-    gtk_css_provider_load_from_data (prov,
-        "button.na-forget { color: #c01c28; }"
-        "button.na-forget:hover { color: #e01b24; }"
-        "button.na-forget:active { color: #a51d2d; }", -1, NULL);
-    gtk_style_context_add_provider (ctx, GTK_STYLE_PROVIDER (prov),
-                                    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-    g_object_unref (prov);
+    gtk_image_set_from_surface (GTK_IMAGE (image), normal);
+
+    g_object_set_data_full (G_OBJECT (button), "na-forget-normal",
+                            normal, (GDestroyNotify) cairo_surface_destroy);
+    g_object_set_data_full (G_OBJECT (button), "na-forget-hot",
+                            hot, (GDestroyNotify) cairo_surface_destroy);
   }
-  gtk_style_context_add_class (ctx, "na-forget");
 
   return button;
 }
@@ -579,6 +624,27 @@ rebuild_list_after_state_change (GtkComboBox *combo,
   rebuild_icons_list (user_data);
 }
 
+static gboolean
+forget_button_crossing_cb (GtkWidget        *button,
+                           GdkEventCrossing *event,
+                           gpointer          user_data)
+{
+  GtkWidget       *image = gtk_bin_get_child (GTK_BIN (button));
+  cairo_surface_t *surface;
+  const gchar     *key;
+
+  if (image == NULL)
+    return FALSE;
+
+  key = (event->type == GDK_ENTER_NOTIFY) ? "na-forget-hot" : "na-forget-normal";
+  surface = g_object_get_data (G_OBJECT (button), key);
+
+  if (surface != NULL)
+    gtk_image_set_from_surface (GTK_IMAGE (image), surface);
+
+  return FALSE;
+}
+
 /* A stored setting whose application is not running.  No item, no artwork to
  * preview, and the cross on the right is the only way to remove it. */
 static void
@@ -632,6 +698,10 @@ append_forgotten_row (NaTrayApplet *applet,
                           g_strdup (id), g_free);
   g_signal_connect (forget, "clicked",
                     G_CALLBACK (forget_icon_setting_cb), applet);
+  g_signal_connect (forget, "enter-notify-event",
+                    G_CALLBACK (forget_button_crossing_cb), applet);
+  g_signal_connect (forget, "leave-notify-event",
+                    G_CALLBACK (forget_button_crossing_cb), applet);
   gtk_widget_show (forget);
   gtk_grid_attach (GTK_GRID (grid), forget, 3, row, 1, 1);
 }
