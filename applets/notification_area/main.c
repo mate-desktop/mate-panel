@@ -371,6 +371,26 @@ item_pixbuf (NaItem *item,
   return pixbuf;
 }
 
+/* The pixel size the tray draws its icons at, which is also what a row shows.
+ * min-icon-size is the user's own setting for exactly that; only if it is unset
+ * fall back to the icon theme's menu size, and to 22 px if the theme registers
+ * none. */
+static gint
+row_icon_size (NaTrayApplet *applet)
+{
+  gint icon_size = applet->priv->min_icon_size;
+
+  if (icon_size <= 0)
+    {
+      GtkIconSize menu_size = GTK_ICON_SIZE_MENU;
+
+      if (!gtk_icon_size_lookup (menu_size, &icon_size, NULL) || icon_size <= 0)
+        icon_size = 22;
+    }
+
+  return icon_size;
+}
+
 static void
 append_icon_row (NaTrayApplet *applet,
                  NaItem       *item,
@@ -398,22 +418,7 @@ append_icon_row (NaTrayApplet *applet,
 
   image = gtk_image_new ();
   {
-    /* The row's artwork at the size the tray itself draws icons: min-icon-size
-     * is the user's own setting for exactly that, so the row previews what the
-     * panel will show.  Only if it is unset fall back to the icon theme's menu
-     * size, and to 22 px if the theme registers none. */
-    gint        icon_size = applet->priv->min_icon_size;
-    GdkPixbuf  *pixbuf;
-
-    if (icon_size <= 0)
-      {
-        GtkIconSize menu_size = GTK_ICON_SIZE_MENU;
-
-        if (!gtk_icon_size_lookup (menu_size, &icon_size, NULL) || icon_size <= 0)
-          icon_size = 22;
-      }
-
-    pixbuf = item_pixbuf (item, icon_size);
+    GdkPixbuf  *pixbuf = item_pixbuf (item, row_icon_size (applet));
 
     if (pixbuf != NULL)
       {
@@ -460,12 +465,188 @@ destroy_row_cb (GtkWidget *widget,
   gtk_widget_destroy (widget);
 }
 
+static gint
+cmp_str_ptr (gconstpointer a,
+             gconstpointer b)
+{
+  return g_strcmp0 (*(const gchar *const *) a, *(const gchar *const *) b);
+}
+
+/* Red cross that deletes a stored setting.
+ *
+ * It exists for one case only: an application that is not running but whose id
+ * is still in hidden-icons or overflow-icons.  The list above is built from
+ * LIVE icons, so such an id never gets a row of its own - without this button
+ * the setting is unreachable, and the only way out is `gsettings reset`, which
+ * throws away every setting at once.  A running application needs no cross: its
+ * combo moves it back to "Shown on the panel" just as well.
+ *
+ * Sized from row_icon_size(), not from a stock icon size: the drawer draws its
+ * icons at min-icon-size, and a cross at the theme's 16 px looks shrunken next
+ * to a 24 px row icon.  GtkImage honours pixel-size for a symbolic icon, and a
+ * symbolic icon takes its colour from CSS, which is how it gets to be red. */
+static GtkWidget *
+forget_button_new (NaTrayApplet *applet)
+{
+  GtkWidget *button;
+  GtkWidget *image;
+  GtkStyleContext *ctx;
+  gint size = row_icon_size (applet);
+
+  button = gtk_button_new ();
+  gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
+  gtk_widget_set_tooltip_text (button, _("Forget this setting"));
+  gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
+  gtk_widget_set_halign (button, GTK_ALIGN_CENTER);
+  /* Room for the button's own padding around the artwork, so the cross keeps
+   * its pixel size instead of being clipped by the theme's minimum size. */
+  gtk_widget_set_size_request (button, size + 8, size + 8);
+
+  image = gtk_image_new_from_icon_name ("window-close-symbolic",
+                                        GTK_ICON_SIZE_MENU);
+  gtk_image_set_pixel_size (GTK_IMAGE (image), size);
+  gtk_widget_show (image);
+  gtk_container_add (GTK_CONTAINER (button), image);
+
+  ctx = gtk_widget_get_style_context (button);
+  {
+    GtkCssProvider *prov = gtk_css_provider_new ();
+
+    /* The provider goes on the button's own context: the row destroys the
+     * widget, and the context takes the provider with it, so nothing leaks
+     * into the rest of the dialog. */
+    gtk_css_provider_load_from_data (prov,
+        "button.na-forget { color: #c01c28; }"
+        "button.na-forget:hover { color: #e01b24; }"
+        "button.na-forget:active { color: #a51d2d; }", -1, NULL);
+    gtk_style_context_add_provider (ctx, GTK_STYLE_PROVIDER (prov),
+                                    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref (prov);
+  }
+  gtk_style_context_add_class (ctx, "na-forget");
+
+  return button;
+}
+
+/* Drop the id from both lists.  Nothing else can: the row has no icon behind
+ * it, so there is no combo state that would rewrite the settings for it. */
+static void
+forget_icon_setting_cb (GtkButton *button,
+                        gpointer   user_data)
+{
+  NaTrayApplet *applet = user_data;
+  const gchar *id = g_object_get_data (G_OBJECT (button), "na-icon-id");
+  g_auto(GStrv) hidden = NULL;
+  g_auto(GStrv) overflow = NULL;
+  g_autoptr(GPtrArray) new_hidden = NULL;
+  g_autoptr(GPtrArray) new_overflow = NULL;
+
+  if (id == NULL)
+    return;
+
+  hidden = g_settings_get_strv (applet->priv->settings, KEY_HIDDEN_ICONS);
+  overflow = g_settings_get_strv (applet->priv->settings, KEY_OVERFLOW_ICONS);
+
+  new_hidden = g_ptr_array_new_with_free_func (g_free);
+  new_overflow = g_ptr_array_new_with_free_func (g_free);
+
+  for (guint i = 0; hidden[i] != NULL; i++)
+    if (g_strcmp0 (hidden[i], id) != 0)
+      g_ptr_array_add (new_hidden, g_strdup (hidden[i]));
+
+  for (guint i = 0; overflow[i] != NULL; i++)
+    if (g_strcmp0 (overflow[i], id) != 0)
+      g_ptr_array_add (new_overflow, g_strdup (overflow[i]));
+
+  g_ptr_array_add (new_hidden, NULL);
+  g_ptr_array_add (new_overflow, NULL);
+
+  g_settings_set_strv (applet->priv->settings, KEY_HIDDEN_ICONS,
+                       (const gchar *const *) new_hidden->pdata);
+  g_settings_set_strv (applet->priv->settings, KEY_OVERFLOW_ICONS,
+                       (const gchar *const *) new_overflow->pdata);
+
+  rebuild_icons_list (applet);
+}
+
+/* After the combo of a forgotten row rewrote the settings: "Shown on the panel"
+ * removes the id, and the row then represents nothing.  Connected with
+ * g_signal_connect_after(), so the write above has already happened. */
+static void
+rebuild_list_after_state_change (GtkComboBox *combo,
+                                 gpointer     user_data)
+{
+  rebuild_icons_list (user_data);
+}
+
+/* A stored setting whose application is not running.  No item, no artwork to
+ * preview, and the cross on the right is the only way to remove it. */
+static void
+append_forgotten_row (NaTrayApplet *applet,
+                      const gchar  *id,
+                      gint          state,
+                      gint          row)
+{
+  GtkWidget *grid = applet->priv->dialog->icons_grid;
+  GtkWidget *image;
+  GtkWidget *label;
+  GtkWidget *combo;
+  GtkWidget *forget;
+  g_autofree gchar *display = NULL;
+
+  display = g_strdup_printf (_("%s (not running)"), id);
+
+  image = gtk_image_new_from_icon_name ("application-x-executable",
+                                        GTK_ICON_SIZE_MENU);
+  gtk_image_set_pixel_size (GTK_IMAGE (image), row_icon_size (applet));
+  gtk_widget_set_valign (image, GTK_ALIGN_CENTER);
+  gtk_widget_show (image);
+  gtk_grid_attach (GTK_GRID (grid), image, 0, row, 1, 1);
+
+  label = gtk_label_new (display);
+  gtk_widget_set_halign (label, GTK_ALIGN_START);
+  gtk_label_set_ellipsize (GTK_LABEL (label), PANGO_ELLIPSIZE_MIDDLE);
+  gtk_widget_show (label);
+  gtk_grid_attach (GTK_GRID (grid), label, 1, row, 1, 1);
+
+  combo = gtk_combo_box_text_new ();
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Shown on the panel"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("In the overflow popup"));
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (combo), _("Hidden completely"));
+
+  /* Set before connecting, or building the row would rewrite the setting. */
+  gtk_combo_box_set_active (GTK_COMBO_BOX (combo), state);
+  g_object_set_data_full (G_OBJECT (combo), "na-icon-id",
+                          g_strdup (id), g_free);
+  g_signal_connect (combo, "changed",
+                    G_CALLBACK (na_preferences_dialog_icon_state_changed),
+                    applet);
+  g_signal_connect_after (combo, "changed",
+                          G_CALLBACK (rebuild_list_after_state_change), applet);
+
+  gtk_widget_show (combo);
+  gtk_grid_attach (GTK_GRID (grid), combo, 2, row, 1, 1);
+
+  forget = forget_button_new (applet);
+  g_object_set_data_full (G_OBJECT (forget), "na-icon-id",
+                          g_strdup (id), g_free);
+  g_signal_connect (forget, "clicked",
+                    G_CALLBACK (forget_icon_setting_cb), applet);
+  gtk_widget_show (forget);
+  gtk_grid_attach (GTK_GRID (grid), forget, 3, row, 1, 1);
+}
+
 static void
 rebuild_icons_list (NaTrayApplet *applet)
 {
   GtkWidget *grid;
   const GSList *items;
   gint row = 0;
+  g_autoptr(GHashTable) live = NULL;
+  g_autoptr(GHashTable) forgotten = NULL;
+  g_autoptr(GPtrArray) order = NULL;
+  g_auto(GStrv) hidden = NULL;
+  g_auto(GStrv) overflow = NULL;
 
   if (applet->priv->dialog == NULL || applet->priv->dialog->icons_grid == NULL)
     return;
@@ -475,9 +656,64 @@ rebuild_icons_list (NaTrayApplet *applet)
   /* Destroy the rows, not the grid itself. */
   gtk_container_foreach (GTK_CONTAINER (grid), destroy_row_cb, NULL);
 
+  /* Ids of the icons that are here right now: anything in the settings but not
+   * in this set belongs to an application that is not running. */
+  live = g_hash_table_new (g_str_hash, g_str_equal);
+
   items = na_grid_get_items (NA_GRID (applet->priv->grid));
   for (const GSList *l = items; l != NULL; l = l->next)
-    append_icon_row (applet, l->data, row++);
+    {
+      const gchar *id = na_item_get_id (l->data);
+
+      append_icon_row (applet, l->data, row++);
+
+      if (id != NULL)
+        g_hash_table_add (live, (gpointer) id);
+    }
+
+  /* Stored settings with no icon behind them.  These rows are the only way to
+   * see and delete such a setting: without them it survives forever, invisible,
+   * because the list above can never show an id whose application is gone.
+   *
+   * hidden-icons is read first so that an id in both lists reports "hidden",
+   * matching the order item_state() checks them in. */
+  hidden = g_settings_get_strv (applet->priv->settings, KEY_HIDDEN_ICONS);
+  overflow = g_settings_get_strv (applet->priv->settings, KEY_OVERFLOW_ICONS);
+
+  forgotten = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+  order = g_ptr_array_new_with_free_func (g_free);
+
+  for (guint i = 0; hidden[i] != NULL; i++)
+    {
+      if (hidden[i][0] == '\0' || g_hash_table_contains (live, hidden[i]))
+        continue;
+
+      g_hash_table_insert (forgotten, g_strdup (hidden[i]),
+                           GINT_TO_POINTER (NA_ITEM_STATE_HIDDEN));
+      g_ptr_array_add (order, g_strdup (hidden[i]));
+    }
+
+  for (guint i = 0; overflow[i] != NULL; i++)
+    {
+      if (overflow[i][0] == '\0' || g_hash_table_contains (live, overflow[i]) ||
+          g_hash_table_contains (forgotten, overflow[i]))
+        continue;
+
+      g_hash_table_insert (forgotten, g_strdup (overflow[i]),
+                           GINT_TO_POINTER (NA_ITEM_STATE_OVERFLOW));
+      g_ptr_array_add (order, g_strdup (overflow[i]));
+    }
+
+  g_ptr_array_sort (order, cmp_str_ptr);
+
+  for (guint i = 0; i < order->len; i++)
+    {
+      const gchar *id = g_ptr_array_index (order, i);
+
+      append_forgotten_row (applet, id,
+                            GPOINTER_TO_INT (g_hash_table_lookup (forgotten, id)),
+                            row++);
+    }
 
   gtk_widget_show_all (grid);
 }
