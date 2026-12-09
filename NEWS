@@ -1,3 +1,32 @@
+### mate-panel 1.29.3
+
+  * panel-widget: Keep pack indexes unique when adding and moving objects
+  * panel-shell: Report the panel's monitors over D-Bus
+  * panel-shell: Export org.mate.Panel.Shell D-Bus interface
+  * applet: Add mate_panel_applet_save_queued_positions()
+  * panel-widget: Add panel_widget_move_applet()
+  * Wayland: Activate a window when a drag hovers its task button
+  * wayland: Do not hardcode icon padding
+  * Prevent launchers from rendering with non-removable, irregular gaps
+  * wayland: Stop oversize task icons in window group popup menus too
+  * Do not use a global meant for other uses to select icon size in xfw_window_get_icon()
+  * Fix apps with large icons only overflowing window list
+  * Use 'edit-clear-all' icon for Clear Recent Documents
+  * clock: Hide weather conditions if no weather info
+  * Wayland: Keep the generated preview protocol files out of the tarball
+  * Wayland: Show window previews on task buttons, grouped ones too
+  * Wayland: Shrink and auto-group task buttons when the window list runs out of space
+  * clock: Fix calendar popup positioning
+  * [Wayland] Keep panels hidden while no monitor is connected
+  * [Wayland] Place panels again when a monitor's id or the primary changes
+  * [Wayland] Count a panel's monitor number from the primary, as on X11
+  * [Wayland] Keep panels on their monitor by its id
+  * [Wayland] Show each panel on its own monitor
+  * [Wayland] Keep a panel on its edge when its monitor changes
+  * [Wayland] Allocate the panel window at its origin
+  * panel-background: Fix crash with a -gtk-gradient theme background
+  * ci: migrate from Travis CI to GitHub Actions (#1603)
+
 ### mate-panel 1.29.2
 
   * Translations update from Fedora Weblate (#1564)
