@@ -84,6 +84,7 @@ typedef struct
 	GList *tasks;
 	gboolean scroll_enabled;
 	gboolean middle_click_close;
+	gboolean show_labels;
 	WaylandTasklistGroupingType grouping;
 	gboolean auto_grouping;
 	gboolean auto_grouping_applied;
@@ -482,111 +483,112 @@ static void
 adjust_buttons (GtkContainer *tasklist_list, int button_space, int buttons, ToplevelTask *task)
 {
 	GtkWidget *widget, *button, *box;
+	TasklistManager *tasklist;
+	GList *children, *contents, *first;
+	GroupTask *group;
+	ToplevelTask *child_task;
+	gboolean show_labels;
+	gint button_width;
 
-	/*catch the case of an added button that can be missed
-	 *Note that button space can come up zero on a first button
-	 */
-	if (buttons < 2)
+	tasklist = task ? task->tasklist : NULL;
+	if (!tasklist)
 	{
-		if(task)
+		first = gtk_container_get_children (tasklist_list);
+		if (first != NULL)
 		{
-			gtk_widget_set_size_request (task->button, full_button_width, -1);
+			child_task = g_object_get_data (G_OBJECT (first->data), toplevel_task_key);
+			group = g_object_get_data (G_OBJECT (first->data), group_task_key);
+			if (child_task)
+				tasklist = child_task->tasklist;
+			else if (group)
+				tasklist = group->tasklist;
+			g_list_free (first);
 		}
 	}
 
-	if ((task) && (button_space > 0) && (button_space < icon_size * 3))
+	show_labels = tasklist == NULL || tasklist->show_labels;
+	button_width = show_labels ? full_button_width : -1;
+
+	if (buttons < 2 && task)
+		gtk_widget_set_size_request (task->button, button_width, -1);
+
+	if (task)
 	{
-		gtk_widget_hide (task->icon);
-	}
-	else if (task)
-	{
-		gtk_widget_show (task->icon);
+		if (show_labels && button_space > 0 && button_space < icon_size)
+			gtk_widget_hide (task->label);
+		else
+			gtk_widget_show (task->label);
+
+		if (!show_labels || button_space <= 0 || button_space >= icon_size * 3)
+			gtk_widget_show (task->icon);
+		else
+			gtk_widget_hide (task->icon);
 	}
 
-	if ((task) && (button_space > 0) && (button_space < icon_size))
-	{
-		gtk_widget_hide (task->label);
-	}
-	else if (task)
-	{
-		gtk_widget_show (task->label);
-	}
-
-	GList* children = gtk_container_get_children (GTK_CONTAINER (tasklist_list));
-
+	children = gtk_container_get_children (tasklist_list);
 	while (children != NULL)
 	{
 		button = GTK_WIDGET (children->data);
 		box = gtk_bin_get_child (GTK_BIN (button));
+		group = g_object_get_data (G_OBJECT (button), group_task_key);
+		child_task = g_object_get_data (G_OBJECT (button), toplevel_task_key);
 
-		/* buttons hidden by the grouping code (collapsed members, or the
-		 * group button of an application that isn't grouped) stay hidden,
-		 * and group buttons are only resized, never shown here */
-		gboolean group_button = g_object_get_data (G_OBJECT (button), group_task_key) != NULL;
-		ToplevelTask *child_task = g_object_get_data (G_OBJECT (button), toplevel_task_key);
-
-		if (!gtk_widget_get_visible (button) && (group_button || (child_task && child_task->group)))
+		if (!gtk_widget_get_visible (button) && (group || (child_task && child_task->group)))
 		{
 			children = children->next;
 			continue;
 		}
 
+		gtk_widget_set_size_request (button, button_width, -1);
+
 		if ((buttons < 2) || (buttons * full_button_width < tasklist_width * 0.75))
 		{
-			gtk_widget_set_size_request (button, full_button_width, -1);
-			if (!group_button)
+			if (!group)
 				gtk_widget_show_all (button);
-			return;
 		}
-		else
+
+		if (show_labels)
 		{
-			gtk_widget_set_size_request (button, MIN(button_space, full_button_width), -1);
-		}
-
-		/* if the number of buttons forces width to less than 3x the icon size, hide the icons
-		 * if the number of buttons forces width to less than the icon size, hide the labels too.
-		 * This is roughy the same behavior as on x11
-		 * To find the icon and label we must iterate through the children of the box we packed
-		 * into the button, there are two of them
-		 */
-
-			GList* contents = gtk_container_get_children (GTK_CONTAINER (box));
+			contents = gtk_container_get_children (GTK_CONTAINER (box));
 			while (contents != NULL)
 			{
 				widget = GTK_WIDGET (contents->data);
-				/*Show or hide the icon*/
 				if (GTK_IS_IMAGE (widget))
 				{
 					if ((button_space < icon_size * 3) && (button_space > 1))
 						gtk_widget_hide (widget);
-
 					else
 						gtk_widget_show (widget);
-
 				}
-
-				/*Show or hide the label*/
-				if (GTK_IS_LABEL (widget))
+				if (GTK_IS_LABEL (widget) && !(group && widget == group->counter_label))
 				{
 					if ((button_space < icon_size) && (button_space > 1))
-					{
 						gtk_widget_hide (widget);
-						/*We can go a little wider for empty buttons*/
-						gtk_widget_set_size_request (button, tasklist_width / buttons * 0.9, -1);
-						if (task)
-							gtk_widget_hide (task->label);
-
-					}
 					else
-					{
 						gtk_widget_show (widget);
-					}
 				}
 				contents = contents->next;
 			}
+			g_list_free (contents);
+		}
+		else
+		{
+			if (child_task)
+			{
+				gtk_widget_show (child_task->icon);
+				gtk_widget_hide (child_task->label);
+			}
+			if (group)
+			{
+				gtk_widget_show (group->icon);
+				gtk_widget_hide (group->label);
+			}
+		}
+
 		children = children->next;
 	}
-	return;
+
+	g_list_free (children);
 }
 
 static void
@@ -1137,6 +1139,8 @@ group_task_new (TasklistManager *tasklist, XfwApplication *app)
 	gtk_container_add (GTK_CONTAINER (group->button), group->box);
 	gtk_widget_set_name (group->button, "tasklist-button");
 	gtk_widget_show_all (group->button);
+	if (!tasklist->show_labels)
+		gtk_widget_hide (group->label);
 
 	g_object_set_data (G_OBJECT (group->button), group_task_key, group);
 
@@ -1851,6 +1855,7 @@ tasklist_manager_new (void)
 
 	tasklist = g_new0 (TasklistManager, 1);
 	tasklist->screen = screen;
+	tasklist->show_labels = TRUE;
 #ifdef HAVE_WAYLAND_PREVIEWS
 	tasklist->preview = wayland_preview_new ();
 #endif
@@ -2279,6 +2284,8 @@ toplevel_task_new (TasklistManager *tasklist, XfwWindow *window)
 	gtk_container_add (GTK_CONTAINER (task->button), box);
 	gtk_widget_set_name (task->button , "tasklist-button");
 	gtk_widget_show_all (task->button);
+	if (!tasklist->show_labels)
+		gtk_widget_hide (task->label);
 
 	g_object_set_data_full (G_OBJECT (task->button),
 				toplevel_task_key,
@@ -2475,6 +2482,26 @@ wayland_tasklist_set_scroll_enabled (GtkWidget *tasklist_widget, gboolean enable
 	TasklistManager *tasklist = tasklist_widget_get_tasklist (tasklist_widget);
 	g_return_if_fail (tasklist);
 	tasklist->scroll_enabled = enabled;
+}
+
+void
+wayland_tasklist_set_show_labels (GtkWidget *tasklist_widget, gboolean show_labels)
+{
+	TasklistManager *tasklist = tasklist_widget_get_tasklist (tasklist_widget);
+	GList *l;
+	g_return_if_fail (tasklist);
+
+	if (tasklist->show_labels == show_labels)
+		return;
+
+	tasklist->show_labels = show_labels;
+	for (l = tasklist->tasks; l != NULL; l = l->next)
+	{
+		ToplevelTask *task = l->data;
+		if (task->label)
+			gtk_widget_set_visible (task->label, show_labels);
+	}
+	tasklist_rebuild (tasklist);
 }
 
 static void

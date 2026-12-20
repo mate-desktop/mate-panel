@@ -53,7 +53,33 @@
 #define PANEL_DBUS_SHELL_PATH "/org/mate/panel/Shell"
 #define PANEL_DBUS_SHELL_IFACE "org.mate.Panel.Shell"
 
+#define WINDOW_LIST_APPLET_SCHEMA "org.mate.panel.applet.window-list"
+#define WINDOW_LIST_APPLET_PREFS_PATH "/org/mate/panel/objects/%s/prefs/"
+
 static GDBusConnection *dbus_connection = NULL;
+
+static gboolean
+panel_shell_window_list_key_is_valid (const gchar *key)
+{
+	GSettingsSchemaSource *source;
+	GSettingsSchema *schema;
+	gboolean valid;
+
+	source = g_settings_schema_source_get_default ();
+	if (source == NULL)
+		return FALSE;
+
+	schema = g_settings_schema_source_lookup (source,
+						  WINDOW_LIST_APPLET_SCHEMA,
+						  TRUE);
+	if (schema == NULL)
+		return FALSE;
+
+	valid = g_settings_schema_has_key (schema, key);
+	g_settings_schema_unref (schema);
+
+	return valid;
+}
 static guint shell_object_id = 0;
 
 static const gchar panel_shell_introspection_xml[] =
@@ -77,6 +103,16 @@ static const gchar panel_shell_introspection_xml[] =
 	"    </method>"
 	"    <method name='GetMonitors'>"
 	"      <arg type='a(isss(iiii)b)' name='monitors' direction='out'/>"
+	"    </method>"
+	"    <method name='GetObjectProperty'>"
+	"      <arg type='s' name='object_id' direction='in'/>"
+	"      <arg type='s' name='key' direction='in'/>"
+	"      <arg type='v' name='value' direction='out'/>"
+	"    </method>"
+	"    <method name='SetObjectProperty'>"
+	"      <arg type='s' name='object_id' direction='in'/>"
+	"      <arg type='s' name='key' direction='in'/>"
+	"      <arg type='v' name='value' direction='in'/>"
 	"    </method>"
 	"    <signal name='MonitorsChanged'/>"
 	"  </interface>"
@@ -129,6 +165,56 @@ panel_shell_refuse_if_locked_down (GDBusMethodInvocation *invocation)
 						       G_DBUS_ERROR_ACCESS_DENIED,
 						       "The panel is locked down");
 	return TRUE;
+}
+
+static GSettings *
+panel_shell_get_window_list_settings (const gchar           *object_id,
+				      GDBusMethodInvocation *invocation)
+{
+	AppletInfo *info;
+	GSettings *settings;
+	gchar *iid, *path;
+	gboolean supported;
+
+	info = mate_panel_applet_get_by_id (object_id);
+	if (info == NULL) {
+		g_dbus_method_invocation_return_error (invocation,
+						       G_DBUS_ERROR,
+						       G_DBUS_ERROR_INVALID_ARGS,
+						       "Unknown object '%s'",
+						       object_id);
+		return NULL;
+	}
+
+	if (info->type != PANEL_OBJECT_APPLET) {
+		g_dbus_method_invocation_return_error (invocation,
+						       G_DBUS_ERROR,
+						       G_DBUS_ERROR_INVALID_ARGS,
+						       "Object '%s' is not an applet",
+						       object_id);
+		return NULL;
+	}
+
+	iid = g_settings_get_string (info->settings, PANEL_OBJECT_APPLET_IID_KEY);
+	supported = iid != NULL &&
+		    (g_str_has_suffix (iid, "WindowListApplet") ||
+		     g_str_has_suffix (iid, "TasklistApplet"));
+	g_free (iid);
+
+	if (!supported) {
+		g_dbus_method_invocation_return_error (invocation,
+						       G_DBUS_ERROR,
+						       G_DBUS_ERROR_INVALID_ARGS,
+						       "Object '%s' has no window list properties",
+						       object_id);
+		return NULL;
+	}
+
+	path = g_strdup_printf (WINDOW_LIST_APPLET_PREFS_PATH, object_id);
+	settings = g_settings_new_with_path (WINDOW_LIST_APPLET_SCHEMA, path);
+	g_free (path);
+
+	return settings;
 }
 
 static void
@@ -275,6 +361,91 @@ panel_shell_method_call (GDBusConnection       *connection,
 
 		g_dbus_method_invocation_return_value (invocation,
 						       g_variant_new ("(a(isss(iiii)b))", &builder));
+	} else if (g_strcmp0 (method_name, "GetObjectProperty") == 0) {
+		const gchar     *object_id;
+		const gchar     *key;
+		GSettings       *settings;
+		GVariant        *value;
+
+		g_variant_get (parameters, "(&s&s)", &object_id, &key);
+		settings = panel_shell_get_window_list_settings (object_id, invocation);
+		if (settings == NULL)
+			return;
+
+		if (!panel_shell_window_list_key_is_valid (key)) {
+			g_dbus_method_invocation_return_error (invocation,
+							       G_DBUS_ERROR,
+							       G_DBUS_ERROR_INVALID_ARGS,
+							       "Unknown property '%s'",
+							       key);
+			g_object_unref (settings);
+			return;
+		}
+
+		value = g_settings_get_value (settings, key);
+		g_dbus_method_invocation_return_value (invocation,
+						       g_variant_new ("(v)", value));
+		g_variant_unref (value);
+		g_object_unref (settings);
+	} else if (g_strcmp0 (method_name, "SetObjectProperty") == 0) {
+		const gchar     *object_id;
+		const gchar     *key;
+		GSettings       *settings;
+		GVariant        *value;
+		GVariant        *expected;
+
+		g_variant_get (parameters, "(&s&sv)", &object_id, &key, &value);
+
+		if (panel_shell_refuse_if_locked_down (invocation)) {
+			g_variant_unref (value);
+			return;
+		}
+
+		settings = panel_shell_get_window_list_settings (object_id, invocation);
+		if (settings == NULL) {
+			g_variant_unref (value);
+			return;
+		}
+
+		if (!panel_shell_window_list_key_is_valid (key)) {
+			g_dbus_method_invocation_return_error (invocation,
+							       G_DBUS_ERROR,
+							       G_DBUS_ERROR_INVALID_ARGS,
+							       "Unknown property '%s'",
+							       key);
+			g_variant_unref (value);
+			g_object_unref (settings);
+			return;
+		}
+
+		if (!g_settings_is_writable (settings, key)) {
+			g_dbus_method_invocation_return_error_literal (invocation,
+								       G_DBUS_ERROR,
+								       G_DBUS_ERROR_ACCESS_DENIED,
+								       "The property cannot be changed");
+			g_variant_unref (value);
+			g_object_unref (settings);
+			return;
+		}
+
+		expected = g_settings_get_value (settings, key);
+		if (!g_variant_is_of_type (value, g_variant_get_type (expected))) {
+			g_dbus_method_invocation_return_error (invocation,
+							       G_DBUS_ERROR,
+							       G_DBUS_ERROR_INVALID_ARGS,
+							       "Property '%s' has unexpected type",
+							       key);
+			g_variant_unref (expected);
+			g_variant_unref (value);
+			g_object_unref (settings);
+			return;
+		}
+		g_variant_unref (expected);
+
+		g_settings_set_value (settings, key, value);
+		g_variant_unref (value);
+		g_object_unref (settings);
+		g_dbus_method_invocation_return_value (invocation, NULL);
 	}
 }
 
