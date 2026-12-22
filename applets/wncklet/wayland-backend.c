@@ -185,6 +185,299 @@ update_task_state (ToplevelTask *task)
 		group_task_child_state_changed (task->group);
 }
 
+typedef struct
+{
+	GtkBox parent;
+	int    n_rows;
+	int    n_cols;
+	guint  relayout_idle;
+} WaylandTasklistBox;
+
+typedef struct
+{
+	GtkBoxClass parent_class;
+} WaylandTasklistBoxClass;
+
+static GType wayland_tasklist_box_get_type (void);
+
+G_DEFINE_TYPE (WaylandTasklistBox, wayland_tasklist_box, GTK_TYPE_BOX)
+
+#define WAYLAND_TASKLIST_BOX(obj) (G_TYPE_CHECK_INSTANCE_CAST ((obj), wayland_tasklist_box_get_type (), WaylandTasklistBox))
+
+static gboolean
+wayland_tasklist_box_is_horizontal (GtkWidget *widget)
+{
+	return gtk_orientable_get_orientation (GTK_ORIENTABLE (widget)) == GTK_ORIENTATION_HORIZONTAL;
+}
+
+static int
+wayland_tasklist_box_measure (GtkWidget *widget,
+			      int       *max_min_width,
+			      int       *max_width,
+			      int       *max_height)
+{
+	GList *children, *l;
+	int n_buttons = 0;
+
+	*max_min_width = 1;
+	*max_width = 1;
+	*max_height = 1;
+
+	children = gtk_container_get_children (GTK_CONTAINER (widget));
+	for (l = children; l != NULL; l = l->next)
+	{
+		GtkRequisition min_req, nat_req;
+
+		if (!gtk_widget_get_visible (l->data))
+			continue;
+
+		gtk_widget_get_preferred_size (l->data, &min_req, &nat_req);
+		*max_min_width = MAX (*max_min_width, min_req.width);
+		*max_width = MAX (*max_width, nat_req.width);
+		*max_height = MAX (*max_height, min_req.height);
+		n_buttons++;
+	}
+	g_list_free (children);
+
+	return n_buttons;
+}
+
+/* libwnck's get_layout () */
+static void
+wayland_tasklist_box_get_layout (GtkOrientation  orientation,
+				 int             for_size,
+				 int             max_size,
+				 int             n_buttons,
+				 int            *n_cols_out,
+				 int            *n_rows_out)
+{
+	int n_cols, n_rows;
+
+	if (orientation == GTK_ORIENTATION_HORIZONTAL)
+	{
+		n_rows = for_size / max_size;
+		n_rows = MIN (n_rows, n_buttons);
+		n_rows = MAX (n_rows, 1);
+		n_cols = (n_buttons + n_rows - 1) / n_rows;
+		n_cols = MAX (n_cols, 1);
+	}
+	else
+	{
+		n_cols = for_size / max_size;
+		n_cols = MIN (n_cols, n_buttons);
+		n_cols = MAX (n_cols, 1);
+		n_rows = (n_buttons + n_cols - 1) / n_cols;
+		n_rows = MAX (n_rows, 1);
+	}
+
+	*n_cols_out = n_cols;
+	*n_rows_out = n_rows;
+}
+
+static int
+wayland_tasklist_box_layout (GtkWidget *widget,
+			     int        width,
+			     int        height,
+			     int       *max_min_width,
+			     int       *max_width,
+			     int       *max_height,
+			     int       *n_cols,
+			     int       *n_rows)
+{
+	int n_buttons;
+
+	n_buttons = wayland_tasklist_box_measure (widget, max_min_width, max_width, max_height);
+
+	if (wayland_tasklist_box_is_horizontal (widget))
+		wayland_tasklist_box_get_layout (GTK_ORIENTATION_HORIZONTAL, height, *max_height,
+						 n_buttons, n_cols, n_rows);
+	else
+		wayland_tasklist_box_get_layout (GTK_ORIENTATION_VERTICAL, width, *max_width,
+						 n_buttons, n_cols, n_rows);
+
+	return n_buttons;
+}
+
+static gboolean
+wayland_tasklist_box_is_grid (GtkWidget *widget,
+			      int       *max_min_width,
+			      int       *max_width,
+			      int       *max_height,
+			      int       *n_cols,
+			      int       *n_rows)
+{
+	int n_buttons;
+
+	n_buttons = wayland_tasklist_box_layout (widget,
+						 gtk_widget_get_allocated_width (widget),
+						 gtk_widget_get_allocated_height (widget),
+						 max_min_width, max_width, max_height,
+						 n_cols, n_rows);
+
+	return n_buttons > 0 &&
+	       (wayland_tasklist_box_is_horizontal (widget) ? *n_rows > 1 : *n_cols > 1);
+}
+
+static void
+wayland_tasklist_box_get_preferred_width (GtkWidget *widget,
+					  int       *minimum,
+					  int       *natural)
+{
+	int max_min_width, max_width, max_height, n_cols, n_rows;
+
+	if (wayland_tasklist_box_is_horizontal (widget) &&
+	    wayland_tasklist_box_is_grid (widget, &max_min_width, &max_width, &max_height, &n_cols, &n_rows)) {
+		*minimum = n_cols * max_min_width;
+		*natural = n_cols * max_width;
+		return;
+	}
+
+	GTK_WIDGET_CLASS (wayland_tasklist_box_parent_class)->get_preferred_width (widget, minimum, natural);
+}
+
+static void
+wayland_tasklist_box_get_preferred_width_for_height (GtkWidget *widget,
+						     int        height,
+						     int       *minimum,
+						     int       *natural)
+{
+	wayland_tasklist_box_get_preferred_width (widget, minimum, natural);
+}
+
+static void
+wayland_tasklist_box_get_preferred_height (GtkWidget *widget,
+					   int       *minimum,
+					   int       *natural)
+{
+	int max_min_width, max_width, max_height, n_cols, n_rows;
+
+	if (!wayland_tasklist_box_is_horizontal (widget) &&
+	    wayland_tasklist_box_is_grid (widget, &max_min_width, &max_width, &max_height, &n_cols, &n_rows)) {
+		*minimum = max_height;
+		*natural = n_rows * max_height;
+		return;
+	}
+
+	GTK_WIDGET_CLASS (wayland_tasklist_box_parent_class)->get_preferred_height (widget, minimum, natural);
+}
+
+static void
+wayland_tasklist_box_get_preferred_height_for_width (GtkWidget *widget,
+						     int        width,
+						     int       *minimum,
+						     int       *natural)
+{
+	wayland_tasklist_box_get_preferred_height (widget, minimum, natural);
+}
+
+static gboolean
+wayland_tasklist_box_relayout (gpointer data)
+{
+	WaylandTasklistBox *box = data;
+
+	box->relayout_idle = 0;
+	gtk_widget_queue_resize (GTK_WIDGET (box));
+
+	return G_SOURCE_REMOVE;
+}
+
+/* libwnck's wnck_tasklist_size_allocate (): column-major grid */
+static void
+wayland_tasklist_box_size_allocate (GtkWidget     *widget,
+				    GtkAllocation *allocation)
+{
+	WaylandTasklistBox *box = WAYLAND_TASKLIST_BOX (widget);
+	int max_min_width, max_width, max_height, n_cols, n_rows;
+	GList *children, *l;
+	int i;
+
+	GTK_WIDGET_CLASS (wayland_tasklist_box_parent_class)->size_allocate (widget, allocation);
+
+	wayland_tasklist_box_layout (widget, allocation->width, allocation->height,
+				     &max_min_width, &max_width, &max_height, &n_cols, &n_rows);
+
+	if ((n_cols != box->n_cols || n_rows != box->n_rows) && box->relayout_idle == 0)
+		box->relayout_idle = g_idle_add (wayland_tasklist_box_relayout, box);
+	box->n_cols = n_cols;
+	box->n_rows = n_rows;
+
+	if ((wayland_tasklist_box_is_horizontal (widget) ? n_rows : n_cols) <= 1)
+		return;
+
+	i = 0;
+	children = gtk_container_get_children (GTK_CONTAINER (widget));
+	for (l = children; l != NULL; l = l->next)
+	{
+		GtkAllocation child_allocation;
+		int row = i % n_rows;
+		int col = i / n_rows;
+
+		if (!gtk_widget_get_visible (l->data))
+			continue;
+
+		if (gtk_widget_get_direction (widget) == GTK_TEXT_DIR_RTL)
+			col = n_cols - col - 1;
+
+		child_allocation.x = allocation->width * col / n_cols;
+		child_allocation.y = allocation->height * row / n_rows;
+		child_allocation.width = allocation->width * (col + 1) / n_cols - child_allocation.x;
+		child_allocation.height = allocation->height * (row + 1) / n_rows - child_allocation.y;
+		child_allocation.x += allocation->x;
+		child_allocation.y += allocation->y;
+
+		gtk_widget_size_allocate (l->data, &child_allocation);
+		i++;
+	}
+	g_list_free (children);
+
+	gtk_widget_set_clip (widget, allocation);
+}
+
+static void
+wayland_tasklist_box_finalize (GObject *object)
+{
+	WaylandTasklistBox *box = WAYLAND_TASKLIST_BOX (object);
+
+	if (box->relayout_idle != 0)
+		g_source_remove (box->relayout_idle);
+
+	G_OBJECT_CLASS (wayland_tasklist_box_parent_class)->finalize (object);
+}
+
+static void
+wayland_tasklist_box_class_init (WaylandTasklistBoxClass *klass)
+{
+	GObjectClass *object_class = G_OBJECT_CLASS (klass);
+	GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
+
+	object_class->finalize = wayland_tasklist_box_finalize;
+	widget_class->get_preferred_width = wayland_tasklist_box_get_preferred_width;
+	widget_class->get_preferred_width_for_height = wayland_tasklist_box_get_preferred_width_for_height;
+	widget_class->get_preferred_height = wayland_tasklist_box_get_preferred_height;
+	widget_class->get_preferred_height_for_width = wayland_tasklist_box_get_preferred_height_for_width;
+	widget_class->size_allocate = wayland_tasklist_box_size_allocate;
+}
+
+static void
+wayland_tasklist_box_init (WaylandTasklistBox *box)
+{
+	box->n_rows = 1;
+	box->n_cols = 1;
+}
+
+/* the buttons a row of the list has to hold */
+static int
+wayland_tasklist_box_columns (GtkWidget *widget,
+			      int        n_buttons)
+{
+	WaylandTasklistBox *box = WAYLAND_TASKLIST_BOX (widget);
+
+	if (!wayland_tasklist_box_is_horizontal (widget) || box->n_rows <= 1)
+		return n_buttons;
+
+	return MAX (1, (n_buttons + box->n_rows - 1) / box->n_rows);
+}
+
 static void
 adjust_buttons (GtkContainer *tasklist_list, int button_space, int buttons, ToplevelTask *task)
 {
@@ -529,7 +822,8 @@ tasklist_list_size_allocate (GtkWidget *widget, GdkRectangle *allocation, Taskli
 	else
 		available = vertical ? allocation->height : allocation->width;
 
-	crowded = tasklist_buttons_crowded (tasklist, vertical, available * 0.75);
+	crowded = tasklist_buttons_crowded (tasklist, vertical,
+					    available * 0.75 * WAYLAND_TASKLIST_BOX (tasklist->list)->n_rows);
 	tasklist->auto_grouping = crowded;
 
 	if (crowded != tasklist->auto_grouping_applied && tasklist->auto_grouping_idle == 0)
@@ -1253,7 +1547,7 @@ tasklist_remove_window (TasklistManager *tasklist, XfwWindow *window)
 		{
 			GtkOrientation orient;
 			GtkWidget *outer_box, *parent_box;
-			int button_space;
+			int button_space, columns;
 
 			buttons = buttons -1;
 
@@ -1279,9 +1573,10 @@ tasklist_remove_window (TasklistManager *tasklist, XfwWindow *window)
 			 */
 			parent_box = gtk_widget_get_ancestor ((outer_box), GTK_TYPE_BOX);
 			tasklist_width = MAX(gtk_widget_get_allocated_width (parent_box), tasklist_width) ;
-			button_space = (tasklist_width / buttons) * 0.75;
+			columns = wayland_tasklist_box_columns (tasklist->list, buttons);
+			button_space = (tasklist_width / columns) * 0.75;
 			button_space = MIN(button_space, full_button_width);
-			adjust_buttons (GTK_CONTAINER (tasklist->list), button_space, buttons, NULL);
+			adjust_buttons (GTK_CONTAINER (tasklist->list), button_space, columns, NULL);
 
 			return;
 		}
@@ -1505,7 +1800,8 @@ tasklist_manager_new (void)
 #ifdef HAVE_WAYLAND_PREVIEWS
 	tasklist->preview = wayland_preview_new ();
 #endif
-	tasklist->list = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+	tasklist->list = g_object_new (wayland_tasklist_box_get_type (),
+				       "orientation", GTK_ORIENTATION_HORIZONTAL, NULL);
 	gtk_box_set_homogeneous (GTK_BOX (tasklist->list), TRUE);
 	tasklist->outer_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
 	gtk_box_pack_start (GTK_BOX (tasklist->outer_box), tasklist->list, FALSE, FALSE, 0);
@@ -1915,7 +2211,7 @@ toplevel_task_new (TasklistManager *tasklist, XfwWindow *window)
 	ToplevelTask *task = g_new0 (ToplevelTask, 1);
 	GtkOrientation orient;
 	GtkWidget *whole_panel_box, *parent_box;
-	int button_space, panel_width;
+	int button_space, panel_width, columns;
 
 	if (window == NULL)
 	{
@@ -2056,11 +2352,12 @@ toplevel_task_new (TasklistManager *tasklist, XfwWindow *window)
 	}
 
 	/*Leave a little space so the buttons don't push other applets off the panel*/
-	button_space = (tasklist_width / buttons) * 0.75;
+	columns = wayland_tasklist_box_columns (tasklist->list, buttons);
+	button_space = (tasklist_width / columns) * 0.75;
 	button_space = MIN(button_space, full_button_width);
 
 	/* iterate over all the buttons*/
-	adjust_buttons (GTK_CONTAINER (tasklist->list), button_space, buttons, task);
+	adjust_buttons (GTK_CONTAINER (tasklist->list), button_space, columns, task);
 
 	/*Reset the tasklist width after button adjustments*/
 	if (gtk_widget_get_allocated_width (parent_box) > 1)
@@ -2246,14 +2543,15 @@ tasklist_rebuild (TasklistManager *tasklist)
 		if (visible > 0)
 		{
 			GtkWidget *parent_box;
-			int button_space;
+			int button_space, columns;
 
 			parent_box = gtk_widget_get_ancestor (tasklist->outer_box, GTK_TYPE_BOX);
 			tasklist_width = MAX (gtk_widget_get_allocated_width (parent_box),
 					      tasklist_width);
-			button_space = (tasklist_width / visible) * 0.75;
+			columns = wayland_tasklist_box_columns (tasklist->list, visible);
+			button_space = (tasklist_width / columns) * 0.75;
 			button_space = MIN (button_space, full_button_width);
-			adjust_buttons (GTK_CONTAINER (tasklist->list), button_space, visible, NULL);
+			adjust_buttons (GTK_CONTAINER (tasklist->list), button_space, columns, NULL);
 		}
 	}
 
