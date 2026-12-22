@@ -45,9 +45,40 @@ struct _WaylandWorkspaceData {
 	gboolean display_all;
 	gboolean display_names;
 	gboolean ignore_toggle;
+	guint rebuild_idle;
 };
 
 static void rebuild_ui (WaylandWorkspaceData *data);
+
+static gboolean
+rebuild_ui_idle (gpointer user_data)
+{
+	WaylandWorkspaceData *data = user_data;
+
+	data->rebuild_idle = 0;
+	rebuild_ui (data);
+
+	return G_SOURCE_REMOVE;
+}
+
+/* libxfce4windowing reports the new active workspace before the old one
+ * is cleared, so wait for the whole state batch before redrawing */
+static void
+queue_rebuild_ui (WaylandWorkspaceData *data)
+{
+	if (data->rebuild_idle == 0)
+		data->rebuild_idle = g_idle_add (rebuild_ui_idle, data);
+}
+
+static void
+on_workspace_state_changed (XfwWorkspace         *workspace,
+			    XfwWorkspaceState     changed_mask,
+			    XfwWorkspaceState     new_state,
+			    WaylandWorkspaceData *data)
+{
+	if (changed_mask & XFW_WORKSPACE_STATE_ACTIVE)
+		queue_rebuild_ui (data);
+}
 
 /* ---- Helpers ---- */
 
@@ -170,6 +201,13 @@ rebuild_ui (WaylandWorkspaceData *data)
 
 		ws = get_nth_workspace (data, i);
 
+		if (ws && g_object_get_data (G_OBJECT (ws), "wayland-pager-watched") != data)
+		{
+			g_signal_connect (ws, "state-changed",
+					  G_CALLBACK (on_workspace_state_changed), data);
+			g_object_set_data (G_OBJECT (ws), "wayland-pager-watched", data);
+		}
+
 		if (data->display_names && ws)
 		{
 			name = xfw_workspace_get_name (ws);
@@ -225,7 +263,7 @@ on_active_workspace_changed (XfwWorkspaceGroup *group,
 			     XfwWorkspace      *previous,
 			     WaylandWorkspaceData *data)
 {
-	rebuild_ui (data);
+	queue_rebuild_ui (data);
 }
 
 static void
@@ -330,6 +368,22 @@ static void
 wayland_pager_data_free (WaylandWorkspaceData *data)
 {
 	disconnect_group_signals (data);
+	if (data->rebuild_idle != 0)
+		g_source_remove (data->rebuild_idle);
+	if (data->workspace_manager)
+	{
+		GList *workspaces = xfw_workspace_manager_list_workspaces (data->workspace_manager);
+
+		for (GList *l = workspaces; l != NULL; l = l->next)
+		{
+			if (g_object_get_data (G_OBJECT (l->data), "wayland-pager-watched") == data)
+			{
+				g_signal_handlers_disconnect_by_data (l->data, data);
+				g_object_set_data (G_OBJECT (l->data), "wayland-pager-watched", NULL);
+			}
+		}
+		g_signal_handlers_disconnect_by_data (data->workspace_manager, data);
+	}
 	g_free (data);
 }
 
