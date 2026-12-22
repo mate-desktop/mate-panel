@@ -26,7 +26,6 @@ AM_CPPFLAGS = \
 AM_CFLAGS = $(WARN_CFLAGS)
 
 panel_sources = \
-	$(mate_panel_BUILT_SOURCES) \
 	main.c \
 	panel-widget.c \
 	button-widget.c \
@@ -147,6 +146,8 @@ endif
 mate_panel_SOURCES = \
 	$(panel_sources) \
 	$(panel_headers)
+
+nodist_mate_panel_SOURCES = $(mate_panel_BUILT_SOURCES)
 
 mate_panel_CPPFLAGS = \
 	$(AM_CPPFLAGS) \
