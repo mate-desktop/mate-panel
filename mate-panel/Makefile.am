@@ -69,6 +69,7 @@ panel_sources = \
 if ENABLE_WAYLAND
 panel_sources += \
 	wayland-backend.c \
+	wayland-struts.c \
 	panel-xdg-output.c
 endif
 
@@ -131,6 +132,7 @@ panel_headers = \
 if ENABLE_WAYLAND
 panel_headers += \
 	wayland-backend.h \
+	wayland-struts.h \
 	panel-xdg-output.h
 endif
 

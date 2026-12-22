@@ -60,6 +60,7 @@
 #endif
 #ifdef HAVE_WAYLAND
 #include "wayland-backend.h"
+#include "wayland-struts.h"
 #endif
 #ifndef HAVE_X11
 #define GDK_IS_X11_DISPLAY(object)        !(G_TYPE_CHECK_INSTANCE_TYPE ((object), GDK_TYPE_WAYLAND_DISPLAY))
@@ -1518,6 +1519,13 @@ static gboolean panel_toplevel_update_struts(PanelToplevel* toplevel, gboolean e
 	}
 #endif /* HAVE_X11 */
 
+#ifdef HAVE_WAYLAND
+	if (GDK_IS_WAYLAND_DISPLAY (gtk_widget_get_display (GTK_WIDGET (toplevel))) && toplevel->priv->attached) {
+		wayland_struts_unregister_strut (toplevel);
+		return FALSE;
+	}
+#endif /* HAVE_WAYLAND */
+
 	/* In the case of the initial animation, we really want the struts to
 	 * represent what is at the end of the animation, to avoid desktop
 	 * icons jumping around. */
@@ -1631,9 +1639,18 @@ static gboolean panel_toplevel_update_struts(PanelToplevel* toplevel, gboolean e
 
 #ifdef HAVE_WAYLAND
 	if (GDK_IS_WAYLAND_DISPLAY (gtk_widget_get_display (GTK_WIDGET (toplevel)))) {
-		int  exclusive;
-
 		wayland_panel_toplevel_update_placement (toplevel);
+
+		if (strut > 0)
+			geometry_changed = wayland_struts_register_strut (toplevel,
+									  gtk_widget_get_screen (GTK_WIDGET (toplevel)),
+									  toplevel->priv->monitor,
+									  orientation,
+									  strut,
+									  strut_start,
+									  strut_end);
+		else
+			wayland_struts_unregister_strut (toplevel);
 
 		/* While the panel is visible it reserves its edge (strut) so that
 		 * maximized windows never overlap it. A hidden panel must not
@@ -1642,13 +1659,8 @@ static gboolean panel_toplevel_update_struts(PanelToplevel* toplevel, gboolean e
 		 * Wayland desktop wallpaper services size their surfaces to the
 		 * reserved work area, so a reserved strip while hidden shows the
 		 * compositor's native background instead of the wallpaper. */
-		if (strut == 0 ||
-		    toplevel->priv->state != PANEL_STATE_NORMAL)
-			exclusive = 0;
-		else
-			exclusive = strut;
-
-		wayland_panel_toplevel_update_exclusive_zone (toplevel, exclusive);
+		wayland_struts_set_reserved (toplevel,
+					     toplevel->priv->state == PANEL_STATE_NORMAL);
 	}
 #endif /* HAVE_WAYLAND */
 	return geometry_changed;
@@ -2620,6 +2632,24 @@ panel_toplevel_update_geometry (PanelToplevel  *toplevel,
 		}
 	}
 #endif /* HAVE_X11 */
+
+#ifdef HAVE_WAYLAND
+	if (GDK_IS_WAYLAND_DISPLAY (gtk_widget_get_display (GTK_WIDGET (toplevel)))) {
+		if (toplevel->priv->state == PANEL_STATE_NORMAL ||
+		    toplevel->priv->state != PANEL_STATE_AUTO_HIDDEN) {
+			wayland_struts_update_toplevel_geometry (toplevel,
+								 &toplevel->priv->geometry.x,
+								 &toplevel->priv->geometry.y,
+								 &toplevel->priv->geometry.width,
+								 &toplevel->priv->geometry.height);
+		} else {
+			wayland_struts_update_toplevel_geometry (toplevel,
+								 &toplevel->priv->geometry.x,
+								 &toplevel->priv->geometry.y,
+								 NULL, NULL);
+		}
+	}
+#endif /* HAVE_WAYLAND */
 
 	panel_toplevel_update_edges (toplevel);
 	panel_toplevel_update_description (toplevel);
@@ -3794,6 +3824,15 @@ panel_toplevel_start_animation (PanelToplevel *toplevel)
 						       &toplevel->priv->animation_end_height);
 	}
 #endif /* HAVE_X11 */
+#ifdef HAVE_WAYLAND
+	if (GDK_IS_WAYLAND_DISPLAY (gtk_widget_get_display (GTK_WIDGET (toplevel)))) {
+		wayland_struts_update_toplevel_geometry (toplevel,
+							 &toplevel->priv->animation_end_x,
+							 &toplevel->priv->animation_end_y,
+							 &toplevel->priv->animation_end_width,
+							 &toplevel->priv->animation_end_height);
+	}
+#endif /* HAVE_WAYLAND */
 	panel_toplevel_update_struts (toplevel, FALSE);
 
 	#ifdef HAVE_WAYLAND
@@ -4499,6 +4538,10 @@ panel_toplevel_finalize (GObject *object)
 	if (GDK_IS_X11_DISPLAY (gtk_widget_get_display (GTK_WIDGET (toplevel))))
 		panel_struts_unregister_strut (toplevel);
 #endif /* HAVE_X11 */
+#ifdef HAVE_WAYLAND
+	if (GDK_IS_WAYLAND_DISPLAY (gtk_widget_get_display (GTK_WIDGET (toplevel))))
+		wayland_struts_unregister_strut (toplevel);
+#endif /* HAVE_WAYLAND */
 
 	toplevel_list = g_slist_remove (toplevel_list, toplevel);
 
