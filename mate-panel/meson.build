@@ -272,6 +272,7 @@ if have_wayland
     command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'],
   )
   panel_sources += ['wayland-backend.c', 'wayland-backend.h',
+                    'wayland-struts.c', 'wayland-struts.h',
                     'panel-xdg-output.c', 'panel-xdg-output.h',
                     xdg_output_client_h, xdg_output_code]
 endif
