@@ -1060,6 +1060,56 @@ on_group_button_press (GtkWidget *button, GdkEvent *event, GroupTask *group)
 	return FALSE;
 }
 
+static void
+send_button_rectangle (GtkWidget *button, XfwWindow *xfw_window)
+{
+	GtkWidget *toplevel_widget;
+	GdkWindow *window;
+	GdkRectangle rect;
+	int x, y;
+
+	if (!xfw_window || !gtk_widget_get_realized (button))
+		return;
+
+	toplevel_widget = gtk_widget_get_toplevel (button);
+	window = gtk_widget_get_window (toplevel_widget);
+	if (!window || !gtk_widget_translate_coordinates (button, toplevel_widget, 0, 0, &x, &y))
+		return;
+
+	rect.x = x;
+	rect.y = y;
+	rect.width = gtk_widget_get_allocated_width (button);
+	rect.height = gtk_widget_get_allocated_height (button);
+	xfw_window_set_button_geometry (xfw_window, window, &rect, NULL);
+}
+
+/* A grouped window's own button is hidden and never allocated, so it never
+ * reports a rectangle and the compositor has nowhere to minimize it to: give
+ * every window of the group the group button's rectangle instead. */
+static void
+group_task_send_rectangles (GroupTask *group)
+{
+	GList *l;
+
+	if (!group->button || !gtk_widget_get_visible (group->button) ||
+	    !tasklist_should_group (group->tasklist, group->n_windows))
+		return;
+
+	for (l = group->members; l != NULL; l = l->next)
+	{
+		ToplevelTask *task = l->data;
+
+		if (task)
+			send_button_rectangle (group->button, task->window);
+	}
+}
+
+static void
+group_task_size_allocate (GtkWidget *button, GdkRectangle *allocation, GroupTask *group)
+{
+	group_task_send_rectangles (group);
+}
+
 static GroupTask *
 group_task_new (TasklistManager *tasklist, XfwApplication *app)
 {
@@ -1096,6 +1146,8 @@ group_task_new (TasklistManager *tasklist, XfwApplication *app)
 			  G_CALLBACK (on_group_button_press), group);
 	g_signal_connect (group->button, "scroll-event",
 			  G_CALLBACK (tasklist_scroll_event), tasklist);
+	g_signal_connect (group->button, "size-allocate",
+			  G_CALLBACK (group_task_size_allocate), group);
 
 	g_signal_connect (app, "icon-changed",
 			  G_CALLBACK (group_task_icon_changed), group);
@@ -1151,6 +1203,8 @@ group_task_add_window (GroupTask *group, ToplevelTask *task)
 	group_task_update_member_buttons (group);
 	group_task_child_state_changed (group);
 	group_task_update_name_for (group, task);
+	/* the group button often keeps its size, so no size-allocate follows */
+	group_task_send_rectangles (group);
 }
 
 static void
@@ -2185,24 +2239,7 @@ tasklist_scroll_event (GtkWidget *widget, GdkEventScroll *event, TasklistManager
 static void
 toplevel_task_send_rectangle (GtkWidget *button, GdkRectangle *allocation, ToplevelTask *task)
 {
-	GtkWidget *toplevel_widget;
-	GdkWindow *window;
-	GdkRectangle rect;
-	int x, y;
-
-	if (!task->window || !gtk_widget_get_realized (button))
-		return;
-
-	toplevel_widget = gtk_widget_get_toplevel (button);
-	window = gtk_widget_get_window (toplevel_widget);
-	if (!window || !gtk_widget_translate_coordinates (button, toplevel_widget, 0, 0, &x, &y))
-		return;
-
-	rect.x = x;
-	rect.y = y;
-	rect.width = allocation->width;
-	rect.height = allocation->height;
-	xfw_window_set_button_geometry (task->window, window, &rect, NULL);
+	send_button_rectangle (button, task->window);
 }
 
 static ToplevelTask *
