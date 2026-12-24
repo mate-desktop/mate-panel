@@ -225,11 +225,14 @@ set_icon_theme_path (SnItemV0    *v0,
 }
 
 static cairo_surface_t *
-get_icon_by_name (GtkIconTheme  *icon_theme,
-                  const gchar  *icon_name,
-                  gint          requested_size,
-                  gint          scale)
+get_icon_by_name (GtkIconTheme    *icon_theme,
+                  GtkStyleContext *context,
+                  const gchar     *icon_name,
+                  gint             requested_size,
+                  gint             scale)
 {
+  GtkIconInfo *info;
+  cairo_surface_t *surface;
   gint *sizes;
   gint i;
   gint chosen_size = 0;
@@ -257,9 +260,32 @@ get_icon_by_name (GtkIconTheme  *icon_theme,
   if (chosen_size == 0)
     chosen_size = requested_size;
 
-  return gtk_icon_theme_load_surface (icon_theme, icon_name,
-                                      chosen_size, scale,
-                                      NULL, GTK_ICON_LOOKUP_FORCE_SIZE, NULL);
+  info = gtk_icon_theme_lookup_icon_for_scale (icon_theme, icon_name,
+                                               chosen_size, scale,
+                                               GTK_ICON_LOOKUP_FORCE_SIZE);
+  if (info == NULL)
+    return NULL;
+
+  /* Recolor symbolic icons to match the panel, like GtkImage does. */
+  if (gtk_icon_info_is_symbolic (info))
+    {
+      GdkPixbuf *pixbuf;
+
+      surface = NULL;
+      pixbuf = gtk_icon_info_load_symbolic_for_context (info, context,
+                                                        NULL, NULL);
+      if (pixbuf != NULL)
+        {
+          surface = gdk_cairo_surface_create_from_pixbuf (pixbuf, scale, NULL);
+          g_object_unref (pixbuf);
+        }
+    }
+  else
+    surface = gtk_icon_info_load_surface (info, NULL, NULL);
+
+  g_object_unref (info);
+
+  return surface;
 }
 
 #define ICON_NAME_VALID(icon_name) (icon_name && icon_name[0] != '\0')
@@ -301,15 +327,18 @@ update (SnItemV0 *v0)
 
   if (ICON_NAME_VALID (icon_name))
     {
+      GtkStyleContext *context;
       cairo_surface_t *surface;
       gint scale;
 
       scale = gtk_widget_get_scale_factor (GTK_WIDGET (image));
+      context = gtk_widget_get_style_context (GTK_WIDGET (image));
       surface = NULL;
       if (v0->icon_theme != NULL)
-        surface = get_icon_by_name (v0->icon_theme, icon_name, icon_size, scale);
+        surface = get_icon_by_name (v0->icon_theme, context,
+                                    icon_name, icon_size, scale);
       if (surface == NULL)
-        surface = get_icon_by_name (gtk_icon_theme_get_default (),
+        surface = get_icon_by_name (gtk_icon_theme_get_default (), context,
                                     icon_name, icon_size, scale);
 
       if (!surface)
@@ -334,7 +363,7 @@ update (SnItemV0 *v0)
       if (!surface)
         {
           /*deal with missing icon or failure to load icon*/
-          surface = get_icon_by_name (gtk_icon_theme_get_default (),
+          surface = get_icon_by_name (gtk_icon_theme_get_default (), context,
                                       "image-missing", icon_size, scale);
         }
       gtk_image_set_from_surface (image, surface);
@@ -1353,6 +1382,15 @@ sn_item_v0_size_allocate (GtkWidget      *widget,
 }
 
 static void
+sn_item_v0_style_updated (GtkWidget *widget)
+{
+  GTK_WIDGET_CLASS (sn_item_v0_parent_class)->style_updated (widget);
+
+  /* Symbolic icons are colored from the style, reload them. */
+  queue_update (SN_ITEM_V0 (widget));
+}
+
+static void
 sn_item_v0_get_property (GObject    *object,
                          guint       property_id,
                          GValue     *value,
@@ -1445,6 +1483,7 @@ sn_item_v0_class_init (SnItemV0Class *v0_class)
   item_class->scroll = sn_item_v0_scroll;
 
   widget_class->size_allocate = sn_item_v0_size_allocate;
+  widget_class->style_updated = sn_item_v0_style_updated;
 
   gtk_widget_class_set_css_name (widget_class, "sn-item");
 
