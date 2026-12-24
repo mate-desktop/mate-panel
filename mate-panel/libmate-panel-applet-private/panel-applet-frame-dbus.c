@@ -102,7 +102,11 @@ mate_panel_applet_frame_dbus_get_flags_cb (MatePanelAppletContainer *container,
 
 	value = mate_panel_applet_container_child_get_finish (container, res, &error);
 	if (!value) {
-		g_warning ("%s\n", error->message);
+		/* Pending requests are cancelled when the applet goes away or reloads */
+		if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+			g_debug ("Reading an applet's flags was cancelled");
+		else
+			g_warning ("Failed to read an applet's flags: %s", error->message);
 		g_error_free (error);
 		return;
 	}
@@ -124,7 +128,10 @@ mate_panel_applet_frame_dbus_get_size_hints_cb (MatePanelAppletContainer *contai
 
 	value = mate_panel_applet_container_child_get_finish (container, res, &error);
 	if (!value) {
-		g_warning ("%s\n", error->message);
+		if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+			g_debug ("Reading an applet's size hints was cancelled");
+		else
+			g_warning ("Failed to read an applet's size hints: %s", error->message);
 		g_error_free (error);
 		return;
 	}
