@@ -521,7 +521,8 @@ tasklist_update_icon_sizes (TasklistManager *tasklist)
 	{
 		ToplevelTask *task = l->data;
 
-		if (task && task->icon)
+		if (task && task->icon &&
+		    gtk_image_get_pixel_size (GTK_IMAGE (task->icon)) != size)
 			gtk_image_set_pixel_size (GTK_IMAGE (task->icon), size);
 	}
 
@@ -530,7 +531,8 @@ tasklist_update_icon_sizes (TasklistManager *tasklist)
 	{
 		GroupTask *group = value;
 
-		if (group && group->icon)
+		if (group && group->icon &&
+		    gtk_image_get_pixel_size (GTK_IMAGE (group->icon)) != size)
 			gtk_image_set_pixel_size (GTK_IMAGE (group->icon), size);
 	}
 }
