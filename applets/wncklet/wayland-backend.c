@@ -47,6 +47,10 @@
  * identify a window in the drag-and-drop payload */
 #define wayland_task_window_get_wid(window) ((gulong) (window))
 
+#define TASKLIST_MAX_BUTTON_SIZE 32
+#define TASKLIST_ICON_PADDING 4
+#define TASKLIST_MIN_LIST_SIZE 20
+
 /*In the future this could be changable from the panel-prefs dialog*/
 static const int max_button_width = 180;
 static const int icon_size = 16;
@@ -328,12 +332,13 @@ wayland_tasklist_box_get_preferred_width (GtkWidget *widget,
 
 	if (wayland_tasklist_box_is_horizontal (widget) &&
 	    wayland_tasklist_box_is_grid (widget, &max_min_width, &max_width, &max_height, &n_cols, &n_rows)) {
-		*minimum = n_cols * max_min_width;
+		*minimum = MIN (n_cols * max_min_width, TASKLIST_MIN_LIST_SIZE);
 		*natural = n_cols * max_width;
 		return;
 	}
 
 	GTK_WIDGET_CLASS (wayland_tasklist_box_parent_class)->get_preferred_width (widget, minimum, natural);
+	*minimum = MIN (*minimum, TASKLIST_MIN_LIST_SIZE);
 }
 
 static void
@@ -354,12 +359,13 @@ wayland_tasklist_box_get_preferred_height (GtkWidget *widget,
 
 	if (!wayland_tasklist_box_is_horizontal (widget) &&
 	    wayland_tasklist_box_is_grid (widget, &max_min_width, &max_width, &max_height, &n_cols, &n_rows)) {
-		*minimum = max_height;
+		*minimum = MIN (max_height, TASKLIST_MIN_LIST_SIZE);
 		*natural = n_rows * max_height;
 		return;
 	}
 
 	GTK_WIDGET_CLASS (wayland_tasklist_box_parent_class)->get_preferred_height (widget, minimum, natural);
+	*minimum = MIN (*minimum, TASKLIST_MIN_LIST_SIZE);
 }
 
 static void
@@ -479,15 +485,66 @@ wayland_tasklist_box_columns (GtkWidget *widget,
 	return MAX (1, (n_buttons + box->n_rows - 1) / box->n_rows);
 }
 
+static gint
+tasklist_button_size (TasklistManager *tasklist)
+{
+	gboolean vertical = gtk_orientable_get_orientation (GTK_ORIENTABLE (tasklist->outer_box)) == GTK_ORIENTATION_VERTICAL;
+
+	return MAX (1, vertical ? gtk_widget_get_allocated_width (tasklist->list)
+				 : gtk_widget_get_allocated_height (tasklist->list));
+}
+
+static gint
+tasklist_icon_pixel_size (TasklistManager *tasklist)
+{
+	gint size = tasklist_button_size (tasklist);
+	gint rows = 1, menu_icon_size, icon_size;
+
+	gtk_icon_size_lookup (GTK_ICON_SIZE_MENU, &menu_icon_size, NULL);
+	if (tasklist->show_labels)
+		rows = MAX (1, size / TASKLIST_MAX_BUTTON_SIZE);
+	icon_size = MAX (menu_icon_size, 1);
+	icon_size = MIN (icon_size, size / rows - TASKLIST_ICON_PADDING);
+
+	return MAX (icon_size, 1);
+}
+
+static void
+tasklist_update_icon_sizes (TasklistManager *tasklist)
+{
+	GHashTableIter iter;
+	gpointer key, value;
+	gint size = tasklist_icon_pixel_size (tasklist);
+	GList *l;
+
+	for (l = tasklist->tasks; l != NULL; l = l->next)
+	{
+		ToplevelTask *task = l->data;
+
+		if (task && task->icon)
+			gtk_image_set_pixel_size (GTK_IMAGE (task->icon), size);
+	}
+
+	g_hash_table_iter_init (&iter, tasklist->apps);
+	while (g_hash_table_iter_next (&iter, &key, &value))
+	{
+		GroupTask *group = value;
+
+		if (group && group->icon)
+			gtk_image_set_pixel_size (GTK_IMAGE (group->icon), size);
+	}
+}
+
 static void
 adjust_buttons (GtkContainer *tasklist_list, int button_space, int buttons, ToplevelTask *task)
 {
-	GtkWidget *widget, *button, *box;
+	GtkWidget *button;
 	TasklistManager *tasklist;
-	GList *children, *contents, *first;
+	GList *children, *first, *l;
 	GroupTask *group;
 	ToplevelTask *child_task;
 	gboolean show_labels;
+	gint labeled_width;
 
 	tasklist = task ? task->tasklist : NULL;
 	if (!tasklist)
@@ -511,7 +568,7 @@ adjust_buttons (GtkContainer *tasklist_list, int button_space, int buttons, Topl
 	{
 		if (task)
 		{
-			gtk_widget_set_size_request (task->button, icon_size, -1);
+			gtk_widget_set_size_request (task->button, tasklist_button_size (tasklist), -1);
 			gtk_widget_show (task->icon);
 			gtk_widget_hide (task->label);
 		}
@@ -529,7 +586,7 @@ adjust_buttons (GtkContainer *tasklist_list, int button_space, int buttons, Topl
 				continue;
 			}
 
-			gtk_widget_set_size_request (button, icon_size, -1);
+			gtk_widget_set_size_request (button, tasklist_button_size (tasklist), -1);
 			if (child_task)
 			{
 				gtk_widget_show (child_task->icon);
@@ -547,39 +604,33 @@ adjust_buttons (GtkContainer *tasklist_list, int button_space, int buttons, Topl
 		return;
 	}
 
-	if (buttons < 2)
+	children = gtk_container_get_children (tasklist_list);
+	labeled_width = 1;
+	for (l = children; l != NULL; l = l->next)
 	{
-		if (task)
-		{
-			gtk_widget_set_size_request (task->button, full_button_width, -1);
-		}
-	}
+		GtkRequisition min_req, nat_req;
 
-	if ((task) && (button_space > 0) && (button_space < icon_size * 3))
-	{
-		gtk_widget_hide (task->icon);
+		if (!gtk_widget_get_visible (l->data))
+			continue;
+
+		gtk_widget_set_size_request (l->data, -1, -1);
+		gtk_widget_get_preferred_size (l->data, &min_req, &nat_req);
+		labeled_width = MIN (nat_req.width, max_button_width);
+		break;
 	}
-	else if (task)
+	g_list_free (children);
+
+	if (task)
 	{
+		gtk_widget_set_size_request (task->button, labeled_width, -1);
 		gtk_widget_show (task->icon);
-	}
-
-	if ((task) && (button_space > 0) && (button_space < icon_size))
-	{
-		gtk_widget_hide (task->label);
-	}
-	else if (task)
-	{
 		gtk_widget_show (task->label);
 	}
 
 	children = gtk_container_get_children (tasklist_list);
-
 	while (children != NULL)
 	{
 		button = GTK_WIDGET (children->data);
-		box = gtk_bin_get_child (GTK_BIN (button));
-
 		group = g_object_get_data (G_OBJECT (button), group_task_key);
 		child_task = g_object_get_data (G_OBJECT (button), toplevel_task_key);
 
@@ -589,55 +640,18 @@ adjust_buttons (GtkContainer *tasklist_list, int button_space, int buttons, Topl
 			continue;
 		}
 
-		if ((buttons < 2) || (buttons * full_button_width < tasklist_width * 0.75))
+		gtk_widget_set_size_request (button, labeled_width, -1);
+		if (child_task)
 		{
-			gtk_widget_set_size_request (button, full_button_width, -1);
-			if (!group)
-				gtk_widget_show_all (button);
-			g_list_free (children);
-			return;
+			gtk_widget_show (child_task->icon);
+			gtk_widget_show (child_task->label);
 		}
-		else
+		if (group)
 		{
-			gtk_widget_set_size_request (button, MIN(button_space, full_button_width), -1);
+			gtk_widget_show (group->icon);
+			gtk_widget_show (group->label);
+			gtk_widget_show (group->counter_label);
 		}
-
-			contents = gtk_container_get_children (GTK_CONTAINER (box));
-			while (contents != NULL)
-			{
-				widget = GTK_WIDGET (contents->data);
-				if (GTK_IS_IMAGE (widget))
-				{
-					if ((button_space < icon_size * 3) && (button_space > 1))
-						gtk_widget_hide (widget);
-
-					else
-						gtk_widget_show (widget);
-
-				}
-
-				if (GTK_IS_LABEL (widget))
-				{
-					if (group && widget == group->counter_label)
-					{
-						gtk_widget_show (widget);
-					}
-					else if ((button_space < icon_size) && (button_space > 1))
-					{
-						gtk_widget_hide (widget);
-						gtk_widget_set_size_request (button, tasklist_width / buttons * 0.9, -1);
-						if (task)
-							gtk_widget_hide (task->label);
-
-					}
-					else
-					{
-						gtk_widget_show (widget);
-					}
-				}
-				contents = contents->next;
-			}
-		g_list_free (contents);
 		children = children->next;
 	}
 	g_list_free (children);
@@ -682,7 +696,7 @@ update_task_icon (ToplevelTask *task)
 	else
 		gtk_image_set_from_icon_name (GTK_IMAGE (task->icon), "unknown", GTK_ICON_SIZE_MENU);
 
-	gtk_icon_size_lookup (GTK_ICON_SIZE_MENU, &width, NULL);
+	width = tasklist_icon_pixel_size (task->tasklist);
 	gtk_image_set_pixel_size (GTK_IMAGE (task->icon), width);
 }
 
@@ -784,7 +798,7 @@ group_task_update_icon (GroupTask *group)
 
 	/* Same reason as update_task_icon(): the group button must not inherit
 	 * the minimum width of whatever the icon theme decides to hand back. */
-	gtk_icon_size_lookup (GTK_ICON_SIZE_MENU, &width, NULL);
+	width = tasklist_icon_pixel_size (group->tasklist);
 	gtk_image_set_pixel_size (GTK_IMAGE (group->icon), width);
 }
 
@@ -796,40 +810,6 @@ tasklist_should_group (TasklistManager *tasklist, guint n_windows)
 	if (tasklist->grouping == WAYLAND_TASKLIST_ALWAYS_GROUP)
 		return n_windows >= 2;
 	return tasklist->auto_grouping_applied && n_windows >= 2;
-}
-
-static gboolean
-tasklist_buttons_crowded (TasklistManager *tasklist, gboolean vertical, gint available)
-{
-	GList *l;
-	gint natural, needed = 0;
-
-	for (l = tasklist->tasks; l != NULL; l = l->next)
-	{
-		ToplevelTask *task = l->data;
-
-		if (task == NULL || task->button == NULL)
-			continue;
-
-		if (gtk_widget_get_visible (task->button))
-		{
-			if (vertical)
-				gtk_widget_get_preferred_height (task->button, NULL, &natural);
-			else
-				gtk_widget_get_preferred_width (task->button, NULL, &natural);
-			task->natural_width = natural;
-		}
-
-		if (task->natural_width <= 0)
-			task->natural_width = icon_size + 32;
-
-		if (!vertical && full_button_width > 0)
-			needed += MIN (task->natural_width, full_button_width);
-		else
-			needed += task->natural_width;
-	}
-
-	return needed > available;
 }
 
 static gboolean
@@ -849,11 +829,13 @@ tasklist_apply_auto_grouping (gpointer data)
 }
 
 static void
-tasklist_list_size_allocate (GtkWidget *widget, GdkRectangle *allocation, TasklistManager *tasklist)
+tasklist_update_auto_grouping (TasklistManager *tasklist)
 {
-	GtkWidget *parent_box;
-	gboolean crowded, vertical;
-	gint available;
+	GtkWidget *sample = NULL, *visible = NULL;
+	GtkRequisition min_req, nat_req;
+	gboolean vertical, crowded;
+	gint parent_width, available, n_buttons, button_size, needed;
+	GList *l;
 
 	if (tasklist->grouping != WAYLAND_TASKLIST_AUTO_GROUP)
 	{
@@ -861,27 +843,83 @@ tasklist_list_size_allocate (GtkWidget *widget, GdkRectangle *allocation, Taskli
 		return;
 	}
 
-	/* don't evaluate crowd state while we are rebuilding, the buttons are
-	 * half-hidden and the measurement would suggest the wrong thing */
 	if (tasklist->rebuilding)
 		return;
 
-	/* the list grows with its buttons, so measure against the space the
-	 * panel gives the window list, with the margin adjust_buttons keeps */
-	vertical = gtk_orientable_get_orientation (GTK_ORIENTABLE (tasklist->outer_box)) == GTK_ORIENTATION_VERTICAL;
-	parent_box = gtk_widget_get_ancestor (tasklist->outer_box, GTK_TYPE_BOX);
-	if (parent_box)
-		available = vertical ? gtk_widget_get_allocated_height (parent_box)
-				     : gtk_widget_get_allocated_width (parent_box);
-	else
-		available = vertical ? allocation->height : allocation->width;
+	n_buttons = g_list_length (tasklist->tasks);
+	if (n_buttons == 0)
+	{
+		tasklist->auto_grouping = FALSE;
+		return;
+	}
 
-	crowded = tasklist_buttons_crowded (tasklist, vertical,
-					    available * 0.75 * WAYLAND_TASKLIST_BOX (tasklist->list)->n_rows);
+	for (l = tasklist->tasks; l != NULL; l = l->next)
+	{
+		ToplevelTask *task = l->data;
+
+		if (task == NULL || task->button == NULL)
+			continue;
+
+		if (sample == NULL)
+			sample = task->button;
+		if (gtk_widget_get_visible (task->button))
+		{
+			visible = task->button;
+			break;
+		}
+	}
+
+	if (visible != NULL)
+		sample = visible;
+	if (sample == NULL)
+		return;
+
+	vertical = gtk_orientable_get_orientation (GTK_ORIENTABLE (tasklist->outer_box)) == GTK_ORIENTATION_VERTICAL;
+	parent_width = vertical ? gtk_widget_get_allocated_height (tasklist->outer_box)
+			        : gtk_widget_get_allocated_width (tasklist->outer_box);
+
+	if (parent_width <= 0)
+		return;
+
+	if (!vertical)
+		full_button_width = MIN (max_button_width, parent_width / 3);
+
+	gtk_widget_get_preferred_size (sample, &min_req, &nat_req);
+
+	if (vertical)
+	{
+		available = parent_width;
+		button_size = MAX (min_req.height, nat_req.height);
+		needed = n_buttons * button_size;
+	}
+	else
+	{
+		gint size = tasklist_button_size (tasklist);
+		gint urows = tasklist->show_labels ? MAX (1, size / TASKLIST_MAX_BUTTON_SIZE) : 1;
+		gint ucols = (n_buttons + urows - 1) / urows;
+		gint min_button_length = tasklist->show_labels
+					 ? MIN (nat_req.width, max_button_width)
+					 : MAX (size, min_req.width);
+
+		needed = min_button_length * ucols;
+		available = parent_width;
+	}
+
+	crowded = needed > available;
 	tasklist->auto_grouping = crowded;
 
 	if (crowded != tasklist->auto_grouping_applied && tasklist->auto_grouping_idle == 0)
 		tasklist->auto_grouping_idle = g_idle_add (tasklist_apply_auto_grouping, tasklist);
+}
+
+static void
+tasklist_list_size_allocate (GtkWidget *widget, GdkRectangle *allocation, TasklistManager *tasklist)
+{
+	(void) widget;
+	(void) allocation;
+
+	tasklist_update_icon_sizes (tasklist);
+	tasklist_update_auto_grouping (tasklist);
 }
 
 static void
@@ -1184,7 +1222,7 @@ group_task_new (TasklistManager *tasklist, XfwApplication *app)
 	gtk_label_set_ellipsize (GTK_LABEL (group->label), PANGO_ELLIPSIZE_END);
 	gtk_label_set_xalign (GTK_LABEL (group->label), 0.0);
 
-	gtk_box_pack_start (GTK_BOX (group->box), group->icon, FALSE, FALSE, tasklist->show_labels ? 6 : 0);
+	gtk_box_pack_start (GTK_BOX (group->box), group->icon, !tasklist->show_labels, !tasklist->show_labels, tasklist->show_labels ? 6 : 0);
 	gtk_box_pack_start (GTK_BOX (group->box), group->label, TRUE, TRUE, 2);
 	gtk_box_pack_start (GTK_BOX (group->box), group->counter_label, FALSE, FALSE, tasklist->show_labels ? 4 : 0);
 
@@ -1669,6 +1707,8 @@ tasklist_remove_window (TasklistManager *tasklist, XfwWindow *window)
 			/* removes the task from tasklist->tasks and destroys the button */
 			tasklist->tasks = g_list_remove (tasklist->tasks, task);
 			gtk_widget_destroy (task->button);
+
+			tasklist_update_auto_grouping (tasklist);
 
 			if (buttons == 0)
 				return;
@@ -2330,7 +2370,7 @@ toplevel_task_new (TasklistManager *tasklist, XfwWindow *window)
 	gtk_label_set_xalign (GTK_LABEL (task->label), 0.0);
 
 	GtkWidget *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_box_pack_start (GTK_BOX (box), task->icon, FALSE, FALSE, tasklist->show_labels ? 6 : 0);
+	gtk_box_pack_start (GTK_BOX (box), task->icon, !tasklist->show_labels, !tasklist->show_labels, tasklist->show_labels ? 6 : 0);
 	gtk_box_pack_start (GTK_BOX (box), task->label, TRUE, TRUE, 2);
 
 	gtk_container_add (GTK_CONTAINER (task->button), box);
@@ -2464,6 +2504,8 @@ toplevel_task_new (TasklistManager *tasklist, XfwWindow *window)
 	{
 		tasklist_width = MAX(gtk_widget_get_allocated_width (parent_box), tasklist_width);
 	}
+
+	tasklist_update_auto_grouping (tasklist);
 	return task;
 }
 
@@ -2672,6 +2714,7 @@ tasklist_rebuild (TasklistManager *tasklist)
 	}
 
 	gtk_widget_queue_resize (tasklist->list);
+	tasklist_update_auto_grouping (tasklist);
 }
 
 void
