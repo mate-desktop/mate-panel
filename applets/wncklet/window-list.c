@@ -70,6 +70,7 @@ typedef struct {
 	gboolean move_unminimized_windows;
 	gboolean scroll_enable;
 	gboolean middle_click_close;
+	gboolean show_labels;
 
 	GtkOrientation orientation;
 	int size;
@@ -166,6 +167,7 @@ static void tasklist_update(TasklistData* tasklist)
 		wayland_tasklist_set_scroll_enabled (tasklist->tasklist, tasklist->scroll_enable);
 		wayland_tasklist_set_middle_click_close (tasklist->tasklist, tasklist->middle_click_close);
 		wayland_tasklist_set_previews (tasklist->tasklist, tasklist->show_window_thumbnails, tasklist->thumbnail_size);
+		wayland_tasklist_set_show_labels (tasklist->tasklist, tasklist->show_labels);
 	}
 #endif /* HAVE_WAYLAND */
 }
@@ -794,6 +796,12 @@ static void middle_click_close_changed (GSettings* settings, gchar* key, Tasklis
 	tasklist_update(tasklist);
 }
 
+static void show_labels_changed (GSettings* settings, gchar* key, TasklistData* tasklist)
+{
+	tasklist->show_labels = g_settings_get_boolean (settings, key);
+	tasklist_update(tasklist);
+}
+
 static void setup_gsettings(TasklistData* tasklist)
 {
 	tasklist->settings = mate_panel_applet_settings_new (MATE_PANEL_APPLET (tasklist->applet), WINDOW_LIST_SCHEMA);
@@ -829,6 +837,10 @@ static void setup_gsettings(TasklistData* tasklist)
 	g_signal_connect (tasklist->settings,
 					  "changed::middle-click-close",
 					  G_CALLBACK (middle_click_close_changed),
+					  tasklist);
+	g_signal_connect (tasklist->settings,
+					  "changed::show-labels",
+					  G_CALLBACK (show_labels_changed),
 					  tasklist);
 }
 
@@ -905,6 +917,8 @@ gboolean window_list_applet_fill(MatePanelApplet* applet)
 	tasklist->scroll_enable = g_settings_get_boolean (tasklist->settings, "scroll-enabled");
 
 	tasklist->middle_click_close = g_settings_get_boolean (tasklist->settings, "middle-click-close");
+
+	tasklist->show_labels = g_settings_get_boolean (tasklist->settings, "show-labels");
 
 	tasklist->size = mate_panel_applet_get_size(applet);
 
@@ -1162,6 +1176,7 @@ static void setup_dialog_wayland(TasklistData* tasklist)
 static void setup_dialog(GtkBuilder* builder, TasklistData* tasklist)
 {
 	GtkWidget* button;
+	GtkWidget* show_labels_check;
 
 	tasklist->wayland_info_label = WID("wayland_info_label");
 	tasklist->show_current_radio = WID("show_current_radio");
@@ -1231,6 +1246,21 @@ static void setup_dialog(GtkBuilder* builder, TasklistData* tasklist)
                      tasklist->middle_click_close_check,
                     "active",
                      G_SETTINGS_BIND_DEFAULT);
+
+	show_labels_check = WID("show_labels_check");
+	g_settings_bind (tasklist->settings,
+                    "show-labels",
+                     show_labels_check,
+                    "active",
+                     G_SETTINGS_BIND_DEFAULT);
+	if (!g_settings_is_writable (tasklist->settings, "show-labels"))
+		gtk_widget_set_sensitive (show_labels_check, FALSE);
+#ifndef HAVE_WAYLAND
+	gtk_widget_hide (show_labels_check);
+#else
+	if (!GDK_IS_WAYLAND_DISPLAY (gdk_display_get_default ()))
+		gtk_widget_hide (show_labels_check);
+#endif
 
 	/* change thumbnail size: */
 	tasklist_update_thumbnail_size_spin(tasklist);
