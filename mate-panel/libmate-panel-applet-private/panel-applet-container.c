@@ -756,7 +756,8 @@ mate_panel_applet_container_child_get_finish (MatePanelAppletContainer *containe
 	g_return_val_if_fail (g_task_is_valid (result, container), NULL);
 	g_warn_if_fail (g_task_get_source_tag (G_TASK (result)) == mate_panel_applet_container_child_get);
 
-	return g_variant_ref (g_task_propagate_pointer (G_TASK (result), error));
+	/* The task hands over its reference; NULL means *error is set. */
+	return g_task_propagate_pointer (G_TASK (result), error);
 }
 
 static void
