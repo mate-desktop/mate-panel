@@ -23,6 +23,9 @@ Reset the panel configuration to the default setting.
 \fB\-\-run\-dialog\fR
 Open the "Run Application" dialog, also accessible by pressing ALT+F2.
 .TP
+\fB\-x\fR, \fB\-\-execute\fR
+Execute the remainder of the command line instead of showing the "Run Application" dialog. Must be used with \fB\-\-run\-dialog\fR. The remaining arguments are passed as a command and its arguments (like \fBmate\-terminal \-x\fR), without shell interpretation; quote arguments or use the calling shell for shell operators such as \fB&&\fR.
+.TP
 \fB\-\-display=DISPLAY\fR
 X display to use.
 .TP
