@@ -36,8 +36,12 @@
 #include "applet.h"
 #include "drawer.h"
 #include "launcher.h"
+#include "menu.h"
 #include "panel-addto.h"
+#include "panel-globals.h"
 #include "panel-lockdown.h"
+#include "panel-menu-bar.h"
+#include "panel-menu-button.h"
 #include "panel-multimonitor.h"
 #include "panel-profile.h"
 #include "panel-properties-dialog.h"
@@ -75,6 +79,7 @@ static const gchar panel_shell_introspection_xml[] =
 	"      <arg type='s' name='object_id' direction='in'/>"
 	"      <arg type='b' name='shown' direction='out'/>"
 	"    </method>"
+	"    <method name='ShowMainMenu'/>"
 	"    <method name='GetMonitors'>"
 	"      <arg type='a(isss(iiii)b)' name='monitors' direction='out'/>"
 	"    </method>"
@@ -129,6 +134,42 @@ panel_shell_refuse_if_locked_down (GDBusMethodInvocation *invocation)
 						       G_DBUS_ERROR_ACCESS_DENIED,
 						       "The panel is locked down");
 	return TRUE;
+}
+
+static void
+panel_shell_show_main_menu (void)
+{
+	AppletInfo  *info;
+	PanelWidget *panel_widget;
+	GtkWidget   *menu;
+
+	info = mate_panel_applet_get_by_type (PANEL_OBJECT_MENU_BAR, NULL);
+	if (info != NULL) {
+		panel_menu_bar_popup_menu (PANEL_MENU_BAR (info->widget),
+					   GDK_CURRENT_TIME);
+		return;
+	}
+
+	info = mate_panel_applet_get_by_type (PANEL_OBJECT_MENU, NULL);
+	if (info != NULL &&
+	    !panel_menu_button_get_use_menu_path (PANEL_MENU_BUTTON (info->widget))) {
+		panel_menu_button_popup_menu (PANEL_MENU_BUTTON (info->widget),
+					      1, GDK_CURRENT_TIME);
+		return;
+	}
+
+	if (panels == NULL)
+		return;
+
+	panel_widget = panels->data;
+	menu = create_main_menu (panel_widget);
+	panel_toplevel_push_autohide_disabler (panel_widget->toplevel);
+	g_signal_connect_object (menu, "deactivate",
+				 G_CALLBACK (panel_toplevel_pop_autohide_disabler),
+				 panel_widget->toplevel, G_CONNECT_SWAPPED);
+	gtk_menu_popup_at_widget (GTK_MENU (menu), GTK_WIDGET (panel_widget),
+				  GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST,
+				  NULL);
 }
 
 static void
@@ -247,6 +288,9 @@ panel_shell_method_call (GDBusConnection       *connection,
 
 		g_dbus_method_invocation_return_value (invocation,
 						       g_variant_new ("(b)", shown));
+	} else if (g_strcmp0 (method_name, "ShowMainMenu") == 0) {
+		panel_shell_show_main_menu ();
+		g_dbus_method_invocation_return_value (invocation, NULL);
 	} else if (g_strcmp0 (method_name, "GetMonitors") == 0) {
 		GVariantBuilder builder;
 		int             primary = panel_multimonitor_get_primary ();
