@@ -833,10 +833,11 @@ tasklist_apply_auto_grouping (gpointer data)
 static void
 tasklist_update_auto_grouping (TasklistManager *tasklist)
 {
-	GtkWidget *sample = NULL, *visible = NULL;
+	GtkWidget *sample = NULL;
 	GtkRequisition min_req, nat_req;
 	gboolean vertical, crowded;
 	gint parent_width, available, n_buttons, button_size, needed;
+	gint natural_length = 0;
 	GList *l;
 
 	if (tasklist->grouping != WAYLAND_TASKLIST_AUTO_GROUP)
@@ -855,9 +856,14 @@ tasklist_update_auto_grouping (TasklistManager *tasklist)
 		return;
 	}
 
+	vertical = gtk_orientable_get_orientation (GTK_ORIENTABLE (tasklist->outer_box)) == GTK_ORIENTATION_VERTICAL;
+	parent_width = vertical ? gtk_widget_get_allocated_height (tasklist->outer_box)
+			        : gtk_widget_get_allocated_width (tasklist->outer_box);
+
 	for (l = tasklist->tasks; l != NULL; l = l->next)
 	{
 		ToplevelTask *task = l->data;
+		GtkRequisition req;
 
 		if (task == NULL || task->button == NULL)
 			continue;
@@ -866,19 +872,25 @@ tasklist_update_auto_grouping (TasklistManager *tasklist)
 			sample = task->button;
 		if (gtk_widget_get_visible (task->button))
 		{
-			visible = task->button;
-			break;
+			gtk_widget_get_preferred_size (task->button, &min_req, &req);
+			if (vertical)
+			{
+				if (req.height > 0)
+					task->natural_width = req.height;
+			}
+			else
+			{
+				if (req.width > 0)
+					task->natural_width = req.width;
+			}
 		}
+
+		if (task->natural_width > natural_length)
+			natural_length = task->natural_width;
 	}
 
-	if (visible != NULL)
-		sample = visible;
 	if (sample == NULL)
 		return;
-
-	vertical = gtk_orientable_get_orientation (GTK_ORIENTABLE (tasklist->outer_box)) == GTK_ORIENTATION_VERTICAL;
-	parent_width = vertical ? gtk_widget_get_allocated_height (tasklist->outer_box)
-			        : gtk_widget_get_allocated_width (tasklist->outer_box);
 
 	if (parent_width <= 0)
 		return;
@@ -887,11 +899,15 @@ tasklist_update_auto_grouping (TasklistManager *tasklist)
 		full_button_width = MIN (max_button_width, parent_width / 3);
 
 	gtk_widget_get_preferred_size (sample, &min_req, &nat_req);
+	if (natural_length <= 0)
+		natural_length = vertical ? nat_req.height : nat_req.width;
+	if (natural_length <= 0)
+		natural_length = icon_size + 32;
 
 	if (vertical)
 	{
 		available = parent_width;
-		button_size = MAX (min_req.height, nat_req.height);
+		button_size = MAX (min_req.height, natural_length);
 		needed = n_buttons * button_size;
 	}
 	else
@@ -900,7 +916,7 @@ tasklist_update_auto_grouping (TasklistManager *tasklist)
 		gint urows = tasklist->show_labels ? MAX (1, size / TASKLIST_MAX_BUTTON_SIZE) : 1;
 		gint ucols = (n_buttons + urows - 1) / urows;
 		gint min_button_length = tasklist->show_labels
-					 ? MIN (nat_req.width, max_button_width)
+					 ? MIN (natural_length, max_button_width)
 					 : MAX (size, min_req.width);
 
 		needed = min_button_length * ucols;
