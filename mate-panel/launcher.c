@@ -566,14 +566,26 @@ setup_actions (Launcher *launcher)
 	ptr = actions;
 	for(; *ptr != NULL; ptr++) {
 		const gchar *action = *ptr;
-		gchar *callback = g_strdup_printf("launch-action_%s", action);
+		gchar *group = g_strdup_printf ("Desktop Action %s", action);
+		gchar *callback = g_strdup_printf ("launch-action_%s", action);
 		gchar *action_name = g_desktop_app_info_get_action_name (app_info, action);
+		gchar *icon = g_key_file_get_locale_string (launcher->key_file,
+							     group,
+							     "Icon",
+							     NULL,
+							     NULL);
+
+		if (icon && icon[0] == '\0')
+			g_clear_pointer (&icon, g_free);
+
 		mate_panel_applet_add_callback (launcher->info,
 						callback,
-						NULL,
+						icon,
 						action_name,
 						NULL);
+		g_free (group);
 		g_free (callback);
+		g_free (icon);
 		g_free (action_name);
 	}
 
