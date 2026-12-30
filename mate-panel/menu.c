@@ -1387,6 +1387,32 @@ GtkWidget* create_main_menu(PanelWidget* panel)
 	return main_menu;
 }
 
+GtkWidget *
+get_main_menu (PanelWidget *panel)
+{
+	GtkWidget *main_menu;
+
+	main_menu = g_object_get_data (G_OBJECT (panel), "panel-main-menu");
+	if (main_menu != NULL)
+		return main_menu;
+
+	main_menu = create_main_menu (panel);
+	gtk_menu_attach_to_widget (GTK_MENU (main_menu), GTK_WIDGET (panel), NULL);
+	g_signal_connect_object (main_menu, "show",
+				 G_CALLBACK (panel_toplevel_push_autohide_disabler),
+				 panel->toplevel, G_CONNECT_SWAPPED);
+	g_signal_connect_object (main_menu, "hide",
+				 G_CALLBACK (panel_toplevel_pop_autohide_disabler),
+				 panel->toplevel, G_CONNECT_SWAPPED);
+	/* GTK leaves the menu's grab behind when it is destroyed while open */
+	g_signal_connect_object (panel, "destroy",
+				 G_CALLBACK (gtk_menu_shell_cancel),
+				 main_menu, G_CONNECT_SWAPPED);
+	g_object_set_data (G_OBJECT (panel), "panel-main-menu", main_menu);
+
+	return main_menu;
+}
+
 static gboolean
 panel_menu_key_press_handler (GtkWidget   *widget,
 			      GdkEventKey *event)

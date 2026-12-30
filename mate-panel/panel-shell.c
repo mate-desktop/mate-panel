@@ -162,11 +162,10 @@ panel_shell_show_main_menu (void)
 		return;
 
 	panel_widget = panels->data;
-	menu = create_main_menu (panel_widget);
-	panel_toplevel_push_autohide_disabler (panel_widget->toplevel);
-	g_signal_connect_object (menu, "deactivate",
-				 G_CALLBACK (panel_toplevel_pop_autohide_disabler),
-				 panel_widget->toplevel, G_CONNECT_SWAPPED);
+	menu = get_main_menu (panel_widget);
+	if (gtk_widget_get_visible (menu))
+		return;
+
 	gtk_menu_popup_at_widget (GTK_MENU (menu), GTK_WIDGET (panel_widget),
 				  GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST,
 				  NULL);
