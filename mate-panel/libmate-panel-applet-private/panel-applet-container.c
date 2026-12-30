@@ -34,6 +34,12 @@
 #include "panel-applet-container.h"
 #include "panel-marshal.h"
 
+typedef struct {
+	GTask                 *task;
+	MatePanelAppletContainer *container;
+	GDBusConnection       *connection;
+} AppletLoadRetry;
+
 struct _MatePanelAppletContainerPrivate {
 	GDBusProxy *applet_proxy;
 
@@ -45,6 +51,11 @@ struct _MatePanelAppletContainerPrivate {
 	guint32     xid;
 	guint32     uid;
 	GtkWidget  *socket;
+
+	guint       retry_count;
+	guint       retry_source;
+	gboolean    retry_in_flight;
+	AppletLoadRetry *retry;
 
 	GHashTable *pending_ops;
 };
@@ -151,6 +162,21 @@ mate_panel_applet_container_cancel_pending_operations (MatePanelAppletContainer 
 }
 
 static void
+applet_load_retry_free (MatePanelAppletContainer *container)
+{
+	AppletLoadRetry *retry = container->priv->retry;
+
+	if (!retry)
+		return;
+
+	g_object_unref (retry->task);
+	g_object_unref (retry->container);
+	g_object_unref (retry->connection);
+	g_free (retry);
+	container->priv->retry = NULL;
+}
+
+static void
 mate_panel_applet_container_dispose (GObject *object)
 {
 	MatePanelAppletContainer *container = MATE_PANEL_APPLET_CONTAINER (object);
@@ -168,6 +194,13 @@ mate_panel_applet_container_dispose (GObject *object)
 		g_bus_unwatch_name (container->priv->name_watcher_id);
 		container->priv->name_watcher_id = 0;
 	}
+
+	if (container->priv->retry_source > 0) {
+		g_source_remove (container->priv->retry_source);
+		container->priv->retry_source = 0;
+	}
+
+	applet_load_retry_free (container);
 
 	g_clear_object (&container->priv->applet_proxy);
 
@@ -388,6 +421,22 @@ on_proxy_appeared (GObject      *source_object,
 	g_object_unref (container);
 }
 
+static const guint applet_load_retry_delays_ms [] = { 200, 400, 800, 1600, 2000 };
+#define APPLET_LOAD_MAX_RETRIES G_N_ELEMENTS (applet_load_retry_delays_ms)
+
+static gboolean
+applet_load_error_is_retryable (const GError *error)
+{
+	/* Match the domain too: G_IO_ERROR_CANCELLED has the same number as
+	 * G_DBUS_ERROR_UNKNOWN_METHOD, and a cancelled load must stay cancelled. */
+	return g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD) ||
+	       g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT) ||
+	       g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_NO_REPLY) ||
+	       g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN);
+}
+
+static gboolean retry_get_applet_cb (gpointer user_data);
+
 static void
 get_applet_cb (GObject      *source_object,
 	       GAsyncResult *res,
@@ -400,15 +449,48 @@ get_applet_cb (GObject      *source_object,
 	const gchar          *applet_path;
 	GError               *error = NULL;
 
+	container = MATE_PANEL_APPLET_CONTAINER (g_async_result_get_source_object (G_ASYNC_RESULT (task)));
+
 	retvals = g_dbus_connection_call_finish (connection, res, &error);
 	if (!retvals) {
+		if (applet_load_error_is_retryable (error) &&
+		    container->priv->retry_count < APPLET_LOAD_MAX_RETRIES) {
+			guint delay = applet_load_retry_delays_ms [container->priv->retry_count];
+
+			container->priv->retry_count++;
+			container->priv->retry_in_flight = TRUE;
+
+			if (!container->priv->retry) {
+				AppletLoadRetry *retry = g_new0 (AppletLoadRetry, 1);
+				retry->task = g_object_ref (task);
+				retry->container = g_object_ref (container);
+				retry->connection = g_object_ref (connection);
+				container->priv->retry = retry;
+			}
+
+			if (container->priv->retry_source > 0)
+				g_source_remove (container->priv->retry_source);
+			container->priv->retry_source =
+				g_timeout_add (delay, retry_get_applet_cb, container->priv->retry);
+
+			g_error_free (error);
+			g_object_unref (container);
+
+			return;
+		}
+
+		container->priv->retry_in_flight = FALSE;
+		applet_load_retry_free (container);
 		g_task_return_error (task, error);
 		g_object_unref (task);
+		g_object_unref (container);
 
 		return;
 	}
 
-	container = MATE_PANEL_APPLET_CONTAINER (g_async_result_get_source_object (G_ASYNC_RESULT (task)));
+	container->priv->retry_in_flight = FALSE;
+	applet_load_retry_free (container);
+
 	g_variant_get (retvals,
 	               "(&obuu)",
 	               &applet_path,
@@ -442,10 +524,59 @@ static void
 applet_factory_data_free (AppletFactoryData *data)
 {
 	g_free (data->factory_id);
+	g_variant_unref (data->parameters);
 	if (data->cancellable)
 		g_object_unref (data->cancellable);
 
 	g_free (data);
+}
+
+static gboolean
+retry_get_applet_cb (gpointer user_data)
+{
+	AppletLoadRetry *retry = user_data;
+	MatePanelAppletContainer *container = retry->container;
+	AppletFactoryData *data;
+	gchar *bus_name;
+	gchar *object_path;
+
+	container->priv->retry_source = 0;
+
+	data = g_task_get_task_data (retry->task);
+	if (!data || (data->cancellable && g_cancellable_is_cancelled (data->cancellable))) {
+		GTask *task = retry->task;
+
+		/* Cancelled while waiting: report it, as a cancelled call does. */
+		container->priv->retry_in_flight = FALSE;
+		g_task_return_new_error (task, G_IO_ERROR, G_IO_ERROR_CANCELLED,
+					 "Loading the applet was cancelled");
+		applet_load_retry_free (container);
+		g_object_unref (task);
+		return G_SOURCE_REMOVE;
+	}
+
+	bus_name = g_strdup_printf (MATE_PANEL_APPLET_BUS_NAME, data->factory_id);
+	object_path = g_strdup_printf (MATE_PANEL_APPLET_FACTORY_OBJECT_PATH, data->factory_id);
+	g_clear_pointer (&container->priv->bus_name, g_free);
+	container->priv->bus_name = g_strdup (bus_name);
+
+	g_dbus_connection_call (retry->connection,
+				bus_name,
+				object_path,
+				MATE_PANEL_APPLET_FACTORY_INTERFACE,
+				"GetApplet",
+				data->parameters,
+				G_VARIANT_TYPE ("(obuu)"),
+				G_DBUS_CALL_FLAGS_NONE,
+				-1,
+				data->cancellable,
+				get_applet_cb,
+				retry->task);
+
+	g_free (bus_name);
+	g_free (object_path);
+
+	return G_SOURCE_REMOVE;
 }
 
 static void
@@ -460,6 +591,12 @@ on_factory_appeared (GDBusConnection   *connection,
 
 	data = g_task_get_task_data (task);
 	container = MATE_PANEL_APPLET_CONTAINER (g_async_result_get_source_object (G_ASYNC_RESULT (task)));
+
+	if (container->priv->retry_in_flight) {
+		g_object_unref (container);
+		return;
+	}
+
 	container->priv->bus_name = g_strdup (name_owner);
 	object_path = g_strdup_printf (MATE_PANEL_APPLET_FACTORY_OBJECT_PATH, data->factory_id);
 	g_dbus_connection_call (connection,
@@ -524,12 +661,15 @@ mate_panel_applet_container_get_applet (MatePanelAppletContainer *container,
 
 	data = g_new (AppletFactoryData, 1);
 	data->factory_id = factory_id;
-	data->parameters = g_variant_new ("(si*)", applet_id, screen_number, props);
+	data->parameters = g_variant_ref_sink (g_variant_new ("(si*)", applet_id, screen_number, props));
 	data->cancellable = cancellable ? g_object_ref (cancellable) : NULL;
 	g_task_set_task_data (task,data,(GDestroyNotify) applet_factory_data_free);
 	bus_name = g_strdup_printf (MATE_PANEL_APPLET_BUS_NAME, factory_id);
 
 	container->priv->iid = g_strdup (iid);
+	container->priv->retry_count = 0;
+	container->priv->retry_in_flight = FALSE;
+
 	container->priv->name_watcher_id =
 		g_bus_watch_name (G_BUS_TYPE_SESSION,
 				  bus_name,
