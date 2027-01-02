@@ -313,6 +313,9 @@ panel_menu_items_create_action_item_full (PanelActionButtonType  action_type,
 		return NULL;
 
 	item = mate_image_menu_item_new ();
+	g_object_set_data (G_OBJECT (item),
+			   "panel-menu-action-type",
+			   GINT_TO_POINTER (action_type));
         setup_menuitem_with_icon (item,
 				  panel_menu_icon_get_size (),
 				  NULL,
@@ -1228,6 +1231,74 @@ panel_desktop_menu_item_append_menu (GtkWidget *menu,
 }
 
 static GtkWidget *
+panel_menu_items_find_action_item (GtkWidget            *menu,
+				   PanelActionButtonType action_type)
+{
+	GList     *children;
+	GList     *l;
+	GtkWidget *item = NULL;
+
+	children = gtk_container_get_children (GTK_CONTAINER (menu));
+	for (l = children; l != NULL; l = l->next) {
+		GtkWidget *child = GTK_WIDGET (l->data);
+
+		if (GPOINTER_TO_INT (g_object_get_data (G_OBJECT (child),
+							"panel-menu-action-type")) == (int) action_type) {
+			item = child;
+			break;
+		}
+	}
+	g_list_free (children);
+
+	return item;
+}
+
+static void
+panel_menu_items_remove_trailing_separator (GtkWidget *menu)
+{
+	GList *children;
+	GList *last;
+
+	children = gtk_container_get_children (GTK_CONTAINER (menu));
+	last = g_list_last (children);
+	if (last != NULL && GTK_IS_SEPARATOR (GTK_WIDGET (last->data)))
+		gtk_widget_destroy (GTK_WIDGET (last->data));
+	g_list_free (children);
+}
+
+static void
+panel_menu_items_update_shutdown_item (GtkWidget *menu,
+				       gpointer   data)
+{
+	gboolean    shutdown_available;
+	GtkWidget  *item;
+
+	shutdown_available = !panel_action_get_is_disabled (PANEL_ACTION_SHUTDOWN);
+	item = panel_menu_items_find_action_item (menu, PANEL_ACTION_SHUTDOWN);
+
+	if (shutdown_available && item == NULL) {
+		GList *children;
+		GList *last;
+
+		item = panel_menu_items_create_action_item (PANEL_ACTION_SHUTDOWN);
+		if (item == NULL)
+			return;
+
+		children = gtk_container_get_children (GTK_CONTAINER (menu));
+		last = g_list_last (children);
+		if (last == NULL || !GTK_IS_SEPARATOR (GTK_WIDGET (last->data)))
+			add_menu_separator (menu);
+		g_list_free (children);
+
+		gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
+		gtk_widget_show (item);
+	} else if (!shutdown_available && item != NULL) {
+		gtk_widget_destroy (item);
+		panel_menu_items_remove_trailing_separator (menu);
+	}
+}
+
+static GtkWidget *
 panel_desktop_menu_item_create_menu (PanelDesktopMenuItem *desktop_item)
 {
 	GtkWidget *desktop_menu;
@@ -1610,6 +1681,17 @@ panel_menu_items_append_lock_logout (GtkWidget *menu)
 			add_menu_separator (menu);
 
 		gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
+	}
+
+	/* Keep the shutdown item in sync with the action availability. This
+	 * function is called again when the menu tree is reloaded, so only
+	 * connect the handler once per menu. */
+	if (g_object_get_data (G_OBJECT (menu), "panel-menu-shutdown-handler") == NULL) {
+		g_signal_connect (menu, "show",
+		                  G_CALLBACK (panel_menu_items_update_shutdown_item),
+		                  NULL);
+		g_object_set_data (G_OBJECT (menu), "panel-menu-shutdown-handler",
+		                   GINT_TO_POINTER (1));
 	}
 }
 
