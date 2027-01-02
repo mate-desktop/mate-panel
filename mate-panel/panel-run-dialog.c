@@ -142,6 +142,7 @@ static GHashTable *accelerator_keys_to_tree_iter_map = NULL;
 static PanelRunDialog *static_dialog = NULL;
 
 static void panel_run_dialog_disconnect_pixmap (PanelRunDialog *dialog);
+static char *quote_string (const char *s);
 
 #define PANEL_RUN_SCHEMA "org.mate.panel"
 #define PANEL_RUN_HISTORY_KEY "history-mate-run"
@@ -150,7 +151,7 @@ static void panel_run_dialog_disconnect_pixmap (PanelRunDialog *dialog);
 #define PANEL_RUN_SHOW_PROGRAM_LIST_KEY "show-program-list"
 
 static GtkTreeModel *
-_panel_run_get_recent_programs_list (PanelRunDialog *dialog)
+_panel_run_get_recent_programs_list (GSettings *settings)
 {
 	GtkListStore *list;
 	gchar       **items;
@@ -160,9 +161,9 @@ _panel_run_get_recent_programs_list (PanelRunDialog *dialog)
 
 	list = gtk_list_store_new (1, G_TYPE_STRING);
 
-	history_max_size = g_settings_get_uint (dialog->settings, PANEL_RUN_HISTORY_MAX_SIZE_KEY);
-	history_reverse = g_settings_get_boolean (dialog->settings, PANEL_RUN_HISTORY_REVERSE_KEY);
-	items = g_settings_get_strv (dialog->settings, PANEL_RUN_HISTORY_KEY);
+	history_max_size = g_settings_get_uint (settings, PANEL_RUN_HISTORY_MAX_SIZE_KEY);
+	history_reverse = g_settings_get_boolean (settings, PANEL_RUN_HISTORY_REVERSE_KEY);
+	items = g_settings_get_strv (settings, PANEL_RUN_HISTORY_KEY);
 	for (i = 0; i < history_max_size && items[i]; i++) {
 		GtkTreeIter iter;
 		/* add history in reverse */
@@ -179,20 +180,19 @@ _panel_run_get_recent_programs_list (PanelRunDialog *dialog)
 }
 
 static void
-_panel_run_save_recent_programs_list (PanelRunDialog   *dialog,
-				      GtkComboBox      *entry,
-				      char             *lastcommand)
+_panel_run_save_recent_programs_list (GSettings    *settings,
+				      GtkTreeModel *model,
+				      char         *lastcommand)
 {
 	gboolean history_reverse =
-		g_settings_get_boolean (dialog->settings, PANEL_RUN_HISTORY_REVERSE_KEY);
+		g_settings_get_boolean (settings, PANEL_RUN_HISTORY_REVERSE_KEY);
 	guint history_max_size =
-		g_settings_get_uint (dialog->settings, PANEL_RUN_HISTORY_MAX_SIZE_KEY);
+		g_settings_get_uint (settings, PANEL_RUN_HISTORY_MAX_SIZE_KEY);
 
 	if (history_max_size == 0)
-		g_settings_set_strv (dialog->settings, PANEL_RUN_HISTORY_KEY, NULL);
+		g_settings_set_strv (settings, PANEL_RUN_HISTORY_KEY, NULL);
 	else {
 		GtkTreeIter   iter;
-		GtkTreeModel *model = gtk_combo_box_get_model (GTK_COMBO_BOX (entry));
 		/* reasonable upper bound for zero-terminated array with new command */
 		gchar        *items[gtk_tree_model_iter_n_children (model, NULL) + 2];
 		guint         items_added = 0;
@@ -227,7 +227,7 @@ _panel_run_save_recent_programs_list (PanelRunDialog   *dialog,
 		} else {
 			items[items_added + 1] = NULL;
 		}
-		g_settings_set_strv (dialog->settings, PANEL_RUN_HISTORY_KEY, (const gchar **)items);
+		g_settings_set_strv (settings, PANEL_RUN_HISTORY_KEY, (const gchar **)items);
 
 		/* free the items */
 		for (; items_added; items_added--)
@@ -419,10 +419,30 @@ dummy_child_watch (GPid         pid,
 	 */
 }
 
+static void
+panel_run_dialog_show_error (GtkWindow  *parent,
+			     GdkScreen  *screen,
+			     const char *dialog_class,
+			     const char *primary,
+			     const char *secondary,
+			     gboolean    quit_main_on_error)
+{
+	GtkWidget *error_dialog;
+
+	error_dialog = panel_error_dialog (parent, screen, dialog_class, TRUE,
+					   primary, secondary);
+	if (quit_main_on_error)
+		g_signal_connect_swapped (error_dialog, "destroy",
+					  G_CALLBACK (gtk_main_quit), NULL);
+}
+
 static gboolean
-panel_run_dialog_launch_command (PanelRunDialog *dialog,
-				 const char     *command,
-				 const char     *locale_command)
+panel_run_dialog_launch_command (GtkWindow  *parent,
+				 GdkScreen  *screen,
+				 gboolean    in_terminal,
+				 gboolean    quit_main_on_error,
+				 const char *command,
+				 const char *locale_command)
 {
 	gboolean    result;
 	GError     *error = NULL;
@@ -433,7 +453,7 @@ panel_run_dialog_launch_command (PanelRunDialog *dialog,
 	if (!command_is_executable (locale_command, &argc, &argv))
 		return FALSE;
 
-	if (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (dialog->terminal_checkbox)))
+	if (in_terminal)
 		mate_desktop_prepend_terminal_to_vector (&argc, &argv);
 
 	result = g_spawn_async (NULL, /* working directory */
@@ -450,9 +470,9 @@ panel_run_dialog_launch_command (PanelRunDialog *dialog,
 
 		primary = g_markup_printf_escaped (_("Could not run command '%s'"),
 						   command);
-		panel_error_dialog (GTK_WINDOW (dialog->run_dialog), NULL,
-				    "cannot_spawn_command", TRUE,
-				    primary, error->message);
+		panel_run_dialog_show_error (parent, screen, "cannot_spawn_command",
+					     primary, error->message,
+					     quit_main_on_error);
 		g_free (primary);
 
 		g_error_free (error);
@@ -473,79 +493,152 @@ panel_run_dialog_launch_command (PanelRunDialog *dialog,
 	return result;
 }
 
-static void
-panel_run_dialog_execute (PanelRunDialog *dialog)
+static gboolean
+panel_run_dialog_execute_internal (GtkWindow    *parent,
+				   GdkScreen    *screen,
+				   GSettings    *settings,
+				   GtkTreeModel *history_model,
+				   const char   *command,
+				   gboolean      in_terminal,
+				   gboolean      quit_main_on_error)
 {
 	GError   *error;
 	gboolean  result;
-	char     *command;
+	char     *cmd;
 	char     *disk;
 	char     *scheme;
 
-	command = g_strdup (panel_run_dialog_get_combo_text (dialog));
-	command = g_strchug (command);
-
-	if (!command || !command [0]) {
-		g_free (command);
-		return;
+	cmd = g_strchug (g_strdup (command));
+	if (!cmd [0]) {
+		g_free (cmd);
+		return FALSE;
 	}
 
 	error = NULL;
-	disk = g_locale_from_utf8 (command, -1, NULL, NULL, &error);
+	disk = g_locale_from_utf8 (cmd, -1, NULL, NULL, &error);
 
 	if (!disk || error) {
 		char *primary;
 
 		primary = g_strdup_printf (_("Could not convert '%s' from UTF-8"),
-					   command);
-		panel_error_dialog (GTK_WINDOW (dialog->run_dialog), NULL,
-				    "cannot_convert_command_from_utf8", TRUE,
-				    primary, error->message);
+					   cmd);
+		panel_run_dialog_show_error (parent, screen,
+					     "cannot_convert_command_from_utf8",
+					     primary, error->message,
+					     quit_main_on_error);
 		g_free (primary);
-		g_free (command);
+		g_free (cmd);
 		g_free (disk);
 
 		g_error_free (error);
-		return;
+		return FALSE;
 	}
 
 	result = FALSE;
 
 	scheme = g_uri_parse_scheme (disk);
-	/* if it's an absolute path or not a URI, it's possibly an executable,
-	 * so try it before displaying it */
 	if (g_path_is_absolute (disk) || !scheme)
-		result = panel_run_dialog_launch_command (dialog, command, disk);
+		result = panel_run_dialog_launch_command (parent, screen, in_terminal,
+							  quit_main_on_error, cmd, disk);
 
 	if (!result) {
-		GFile     *file;
-		char      *uri;
-		GdkScreen *screen;
+		GFile   *file;
+		char    *uri;
+		GError  *uri_error = NULL;
 
-		file = panel_util_get_file_optional_homedir (command);
+		file = panel_util_get_file_optional_homedir (cmd);
 		uri = g_file_get_uri (file);
 		g_object_unref (file);
 
-		screen = gtk_window_get_screen (GTK_WINDOW (dialog->run_dialog));
 		result = panel_show_uri (screen, uri,
-					 gtk_get_current_event_time (), NULL);
+					 gtk_get_current_event_time (), &uri_error);
 
+		if (!result && quit_main_on_error) {
+			char *primary;
+
+			primary = g_markup_printf_escaped (_("Could not run command '%s'"),
+							   cmd);
+			panel_run_dialog_show_error (parent, screen, "cannot_spawn_command",
+						     primary,
+						     uri_error ? uri_error->message : NULL,
+						     TRUE);
+			g_free (primary);
+		}
+
+		g_clear_error (&uri_error);
 		g_free (uri);
 	}
 
-	if (result) {
-		/* only save working commands in history */
-		_panel_run_save_recent_programs_list
-			(dialog, GTK_COMBO_BOX (dialog->combobox), command);
+	if (result)
+		_panel_run_save_recent_programs_list (settings, history_model, cmd);
 
-		/* only close the dialog if we successfully showed or launched
-		 * something */
-		gtk_widget_destroy (dialog->run_dialog);
-	}
-
-	g_free (command);
+	g_free (cmd);
 	g_free (disk);
 	g_free (scheme);
+
+	return result;
+}
+
+static void
+panel_run_dialog_execute (PanelRunDialog *dialog)
+{
+	gboolean result;
+
+	result = panel_run_dialog_execute_internal (GTK_WINDOW (dialog->run_dialog),
+						    gtk_window_get_screen (GTK_WINDOW (dialog->run_dialog)),
+						    dialog->settings,
+						    gtk_combo_box_get_model (GTK_COMBO_BOX (dialog->combobox)),
+						    panel_run_dialog_get_combo_text (dialog),
+						    gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (dialog->terminal_checkbox)),
+						    FALSE);
+
+	if (result)
+		gtk_widget_destroy (dialog->run_dialog);
+}
+
+gboolean
+panel_run_dialog_execute_command (GdkScreen *screen,
+				  char     **exec_argv)
+{
+	GSettings    *settings;
+	GtkTreeModel *history_model;
+	char        **quoted;
+	char         *command;
+	guint         i;
+	gboolean      result;
+
+	if (panel_lockdown_get_disable_command_line ()) {
+		g_printerr (_("The command line is disabled\n"));
+		return FALSE;
+	}
+
+	quoted = g_new0 (char *, g_strv_length (exec_argv) + 1);
+	for (i = 0; exec_argv[i]; i++)
+		quoted[i] = quote_string (exec_argv[i]);
+	command = g_strjoinv (" ", quoted);
+	g_strfreev (quoted);
+
+	if (!g_strchug (command)[0]) {
+		g_printerr (_("No command specified\n"));
+		g_free (command);
+		return FALSE;
+	}
+
+	settings = g_settings_new (PANEL_RUN_SCHEMA);
+	history_model = _panel_run_get_recent_programs_list (settings);
+
+	result = panel_run_dialog_execute_internal (NULL, screen, settings,
+						    history_model, command, FALSE, TRUE);
+	if (result)
+		g_settings_sync ();
+	else
+		gtk_main ();
+
+	g_object_unref (history_model);
+	g_object_unref (settings);
+	g_free (command);
+
+	return result;
 }
 
 static void
@@ -1819,7 +1912,7 @@ panel_run_dialog_setup_entry (PanelRunDialog *dialog,
 	gtk_entry_completion_set_text_column (dialog->completion, 0);
 
 	gtk_combo_box_set_model (GTK_COMBO_BOX (dialog->combobox),
-				 _panel_run_get_recent_programs_list (dialog));
+				 _panel_run_get_recent_programs_list (dialog->settings));
 	gtk_combo_box_set_entry_text_column
 		(GTK_COMBO_BOX (dialog->combobox), 0);
 

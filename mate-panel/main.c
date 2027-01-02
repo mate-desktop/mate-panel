@@ -50,6 +50,8 @@ static char*    layout;
 static gboolean replace = FALSE;
 static gboolean reset = FALSE;
 static gboolean run_dialog = FALSE;
+static gboolean execute = FALSE;
+static char   **execute_argv = NULL;
 
 static const GOptionEntry options[] = {
   { "replace", 0, 0, G_OPTION_ARG_NONE, &replace, N_("Replace a currently running panel"), NULL },
@@ -57,6 +59,7 @@ static const GOptionEntry options[] = {
   { "reset", 0, 0, G_OPTION_ARG_NONE, &reset, N_("Reset the panel configuration to default"), NULL },
   /* open run dialog */
   { "run-dialog", 0, 0, G_OPTION_ARG_NONE, &run_dialog, N_("Execute the run dialog"), NULL },
+  { "execute", 'x', 0, G_OPTION_ARG_NONE, &execute, N_("Execute the remainder of the command line"), NULL },
   /* default panels layout */
   { "layout", 0, 0, G_OPTION_ARG_STRING, &layout, N_("Set the default panel layout"), NULL },
   { NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL }
@@ -83,6 +86,21 @@ main (int argc, char **argv)
 	GtkStyleProvider *provider;
 	const gchar    *resource;
 	guint          priority;
+	int             i, j;
+	int             status = 0;
+
+	for (i = 1; i < argc; i++) {
+		if (strcmp (argv[i], "-x") == 0 || strcmp (argv[i], "--execute") == 0) {
+			execute = TRUE;
+			if (i + 1 < argc) {
+				execute_argv = g_new0 (char *, argc - i);
+				for (j = i + 1; j < argc; j++)
+					execute_argv[j - i - 1] = g_strdup (argv[j]);
+			}
+			argc = i + 1;
+			break;
+		}
+	}
 
 	bindtextdomain (GETTEXT_PACKAGE, MATELOCALEDIR);
 	bind_textdomain_codeset (GETTEXT_PACKAGE, "UTF-8");
@@ -126,6 +144,20 @@ main (int argc, char **argv)
 
 	g_option_context_free (context);
 
+	if (execute) {
+		if (execute_argv == NULL) {
+			g_printerr (_("Option \"%s\" requires specifying the command to run on the rest of the command line\n"),
+			            "--execute/-x");
+			g_strfreev (execute_argv);
+			return 1;
+		}
+		if (!run_dialog) {
+			g_printerr (_("Option \"%s\" requires \"--run-dialog\"\n"), "--execute/-x");
+			g_strfreev (execute_argv);
+			return 1;
+		}
+	}
+
 	/* set the default layout */
 	if (layout != NULL && layout[0] != 0)
 	{
@@ -154,13 +186,19 @@ main (int argc, char **argv)
 		panel_global_config_load ();
 		panel_lockdown_init ();
 		panel_profile_settings_load ();
-		panel_run_dialog_present (gdk_screen_get_default (),
-		                          gtk_get_current_event_time ());
-		panel_run_dialog_quit_on_destroy ();
-		gtk_main ();
+		if (execute)
+			status = panel_run_dialog_execute_command (gdk_screen_get_default (),
+			                                          execute_argv) ? 0 : 1;
+		else {
+			panel_run_dialog_present (gdk_screen_get_default (),
+			                          gtk_get_current_event_time ());
+			panel_run_dialog_quit_on_destroy ();
+			gtk_main ();
+		}
 		panel_lockdown_finalize ();
 		panel_cleanup_do ();
-		return 0;
+		g_strfreev (execute_argv);
+		return status;
 	}
 
 	if (!egg_get_desktop_file ()) {

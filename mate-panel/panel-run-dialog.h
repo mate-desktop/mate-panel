@@ -35,6 +35,9 @@ void panel_run_dialog_present           (GdkScreen  *screen,
 
 void panel_run_dialog_quit_on_destroy (void);
 
+gboolean panel_run_dialog_execute_command (GdkScreen  *screen,
+					   char      **exec_argv);
+
 G_END_DECLS
 
 #endif /* __PANEL_RUN_DIALOG_H__ */
