@@ -342,9 +342,25 @@ wayland_shutdown_dialog_add_button (GtkDialog   *dialog,
 	return button;
 }
 #endif
+static gboolean panel_action_shutdown_reboot_is_disabled (void);
+
 static void
 panel_action_shutdown (GtkWidget *widget)
 {
+	/* The action can become unavailable after the menu item or button was
+	 * created, for example while a package manager holds a logind
+	 * inhibitor lock. Don't end the session in that case: it would be
+	 * closed and logind would then refuse the power-off request. */
+	if (panel_action_shutdown_reboot_is_disabled ()) {
+		panel_error_dialog (NULL,
+				    gtk_widget_get_screen (widget),
+				    "shutdown-unavailable",
+				    TRUE,
+				    _("Shutdown is not available right now."),
+				    NULL);
+		return;
+	}
+
 #ifdef HAVE_WAYLAND
 	GdkDisplay *display = gdk_display_get_default ();
 	if (GDK_IS_WAYLAND_DISPLAY (display))
