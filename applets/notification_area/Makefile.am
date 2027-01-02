@@ -30,7 +30,9 @@ libtray_la_SOURCES =				\
 	na-host.c				\
 	na-host.h				\
 	na-item.c				\
-	na-item.h
+	na-item.h				\
+	na-overflow.c				\
+	na-overflow.h
 
 libtray_la_LIBADD =							\
 	libstatus-notifier-watcher/libstatus-notifier-watcher.la	\
@@ -44,7 +46,7 @@ testtray_SOURCES = testtray.c
 testtray_LDADD =			\
 	libtray.la \
 	$(NOTIFICATION_AREA_LIBS)
-endif 
+endif
 
 NOTIFICATION_AREA_SOURCES = \
 	main.c \

@@ -23,6 +23,8 @@ libtray_sources = [
   'na-host.h',
   'na-item.c',
   'na-item.h',
+  'na-overflow.c',
+  'na-overflow.h',
 ]
 
 libtray = static_library('tray',
