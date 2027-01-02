@@ -48,6 +48,7 @@ void wayland_tasklist_set_middle_click_close (GtkWidget* tasklist_widget, gboole
 void wayland_tasklist_set_scroll_enabled (GtkWidget* tasklist_widget, gboolean enabled);
 void wayland_tasklist_set_grouping (GtkWidget* tasklist_widget, WaylandTasklistGroupingType grouping);
 void wayland_tasklist_set_previews (GtkWidget* tasklist_widget, gboolean enabled, gint size);
+void wayland_tasklist_set_show_labels (GtkWidget* tasklist_widget, gboolean show_labels);
 
 #ifdef __cplusplus
 }
