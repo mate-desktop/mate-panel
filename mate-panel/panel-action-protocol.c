@@ -81,9 +81,9 @@ panel_action_protocol_main_menu (GdkScreen *screen,
 	}
 
 	panel_widget = panels->data;
-	menu = create_main_menu (panel_widget);
-
-	panel_toplevel_push_autohide_disabler (panel_widget->toplevel);
+	menu = get_main_menu (panel_widget);
+	if (gtk_widget_get_visible (menu))
+		return;
 
 	gtk_menu_set_screen (GTK_MENU (menu), screen);
 /* Set up theme and transparency support */

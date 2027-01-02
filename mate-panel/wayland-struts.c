@@ -485,8 +485,11 @@ wayland_struts_register_strut (PanelToplevel    *toplevel,
                strut->monitor     == monitor     &&
                strut->strut_size  == strut_size  &&
                strut->strut_start == strut_start &&
-               strut->strut_end   == strut_end)
+               strut->strut_end   == strut_end) {
+        /* The windows go with their monitor, and it can come back the same. */
+        wayland_struts_sync ();
         return FALSE;
+    }
 
     strut->toplevel    = toplevel;
     strut->orientation = orientation;
