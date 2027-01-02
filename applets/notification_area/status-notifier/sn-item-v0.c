@@ -1365,7 +1365,13 @@ sn_item_v0_get_property (GObject    *object,
   switch (property_id)
     {
       case PROP_ICON_SIZE:
-        g_value_set_uint (value, v0->icon_size);
+        /* The interface spec declares icon-size as INT (na-host.c); the
+         * upstream g_value_set_uint here failed its type assertion, so every
+         * read through the host<->item binding emitted a GLib-CRITICAL and
+         * handed back an unset value - the binding then pushed 0 back into
+         * the item, silently reverting any icon-size we had just set
+         * (measured: pre-heat set 26, immediate read-back returned 0). */
+        g_value_set_int (value, v0->icon_size);
         break;
 
       case PROP_ICON_PADDING:
@@ -1461,6 +1467,51 @@ sn_item_v0_init (SnItemV0 *v0)
   gtk_widget_show (v0->image);
 }
 
+GdkPixbuf *
+sn_item_v0_get_icon_pixbuf (SnItemV0 *item,
+                            gint      size)
+{
+  cairo_surface_t *surface = NULL;
+  GdkPixbuf       *pixbuf = NULL;
+
+  g_return_val_if_fail (SN_IS_ITEM_V0 (item), NULL);
+  g_return_val_if_fail (size > 0, NULL);
+
+  if (item->icon_pixmap != NULL &&
+      item->icon_pixmap[0] != NULL &&
+      item->icon_pixmap[0]->surface != NULL)
+    surface = item->icon_pixmap[0]->surface;
+  else if (item->icon_name != NULL && item->icon_name[0] != '\0')
+    {
+      GtkIconTheme *theme;
+
+      theme = gtk_icon_theme_get_default ();
+      surface = gtk_icon_theme_load_surface (theme, item->icon_name, size,
+                                             1, NULL, 0, NULL);
+    }
+
+  if (surface == NULL ||
+      cairo_surface_get_type (surface) != CAIRO_SURFACE_TYPE_IMAGE)
+    return NULL;
+
+  pixbuf = gdk_pixbuf_get_from_surface (surface, 0, 0,
+                                        cairo_image_surface_get_width (surface),
+                                        cairo_image_surface_get_height (surface));
+
+  if (pixbuf != NULL &&
+      (gdk_pixbuf_get_width (pixbuf) != size ||
+       gdk_pixbuf_get_height (pixbuf) != size))
+    {
+      GdkPixbuf *scaled;
+
+      scaled = gdk_pixbuf_scale_simple (pixbuf, size, size, GDK_INTERP_BILINEAR);
+      g_object_unref (pixbuf);
+      pixbuf = scaled;
+    }
+
+  return pixbuf;
+}
+
 SnItem *
 sn_item_v0_new (const gchar *bus_name,
                 const gchar *object_path)
@@ -1530,6 +1581,31 @@ sn_item_v0_set_icon_size (SnItemV0 *v0,
       g_object_notify_by_pspec (G_OBJECT (v0), obj_properties[PROP_ICON_SIZE]);
 
       if (v0->id != NULL)
-        queue_update (v0);
+        {
+          /* Synchronously, not through queue_update(): the relayout that
+           * follows this property change measures the surface, and a deferred
+           * update made it measure the OLD one - the icon that then went
+           * missing until the drawer was reopened. */
+          if (v0->update_id != 0)
+            {
+              g_source_remove (v0->update_id);
+              v0->update_id = 0;
+            }
+          update (v0);
+        }
+
+      /* The button keeps the requisition it computed for the OLD surface, so
+       * lowering the icon size left the cell (and the drawer's width) at the
+       * old value until a restart. */
+      if (v0->image != NULL)
+        {
+          gtk_widget_queue_resize (GTK_WIDGET (v0->image));
+          /* Redraw as well: with the drawer already open the new surface was
+           * laid out but one icon kept showing the previous frame until the
+           * drawer was closed and opened again. */
+          gtk_widget_queue_draw (GTK_WIDGET (v0->image));
+        }
+      gtk_widget_queue_resize (GTK_WIDGET (v0));
+      gtk_widget_queue_draw (GTK_WIDGET (v0));
     }
 }
