@@ -47,6 +47,7 @@ GtkWidget      *create_applications_menu  (const char  *menu_file,
 					   const char  *menu_path,
 					   gboolean    always_show_image);
 GtkWidget      *create_main_menu          (PanelWidget *panel);
+GtkWidget      *get_main_menu             (PanelWidget *panel);
 
 void		setup_internal_applet_drag (GtkWidget             *menuitem,
 					    PanelActionButtonType  type);
